@@ -14,9 +14,11 @@ export const CAR_DEFS = {
 
 export const AI_DEFS = [
   { name: 'VEX', color: '#A02028', img: 'vex', factor: 0.98, lat: -24, w: 68, h: 46 },
-  { name: 'INES', color: '#3460D6', img: 'ines', factor: 0.95, lat: 0, w: 66, h: 46 },
-  { name: 'ROOK', color: '#FFD640', img: 'rook', factor: 0.92, lat: 24, w: 64, h: 48 },
-];
+  { name: 'INES', color: '#3460D6', img: 'ines', factor: 0.97, lat: 0, w: 66, h: 46 },
+  { name: 'ROOK', color: '#FFD640', img: 'rook', factor: 0.95, lat: 24, w: 64, h: 48 },
+]; // FIX-ROUND 3 Des 2026 (butir 6): INES 0.95->0.97, ROOK 0.92->0.95 —
+// tetap dalam 92-98% GAME_DESIGN_BRIEF §8; VEX tetap 0.98. Tanpa
+// menyentuh top speed / akselerasi / boost pemain.
 
 export function mkCar(def, track, u, lateral) {
   const i = track.idxAtS(u);
@@ -283,8 +285,13 @@ export function updateAI(track, car, dt, player, opts = {}) {
     // rules as the player — brief V2 §3.3).
     let target = def.top * car.baseFactor * (opts.aiFactor ?? 1) * boostMult(car) - turnAhead * 260;
     if (!isFinite(target)) target = def.top * 0.9; // never trust a NaN target
-    const gap = (player.r ?? 0) - (car.r ?? 0); // rubber-band ±6%
-    if (gap > 400) target *= 1.06; else if (gap < -400) target *= 0.94;
+    const gap = (player.r ?? 0) - (car.r ?? 0); // rubber-band ±9%
+    // FIX-ROUND 3 Des 2026 (butir 6): 6% -> 9% HANYA saat tertinggal
+    // (>400 px di belakang pemain). Pemimpin yang jauh tetap -6%
+    // (menyimpang dari brief §8 — keputusan desain eksplisit per
+    // perintah fix-round; mengecilkan spread finis Ember tanpa
+    // memperlambat pemain).
+    if (gap > 400) target *= 1.09; else if (gap < -400) target *= 0.94;
     target = Math.max(160, Math.min(effectiveTop(car), target));
     car.dbgTarget = target; car.dbgTurn = turnAhead;
     if (car.speed < target) car.speed += 300 * dt;

@@ -462,13 +462,41 @@ function drawWorld() {
   fx.drawWorld(ctx, SPRITES, T);
   // V2 boost cubes (world space, under the cars)
   if (state.boostBoxes) state.boostBoxes.draw(ctx, SPRITES, state.time);
-  for (const c of state.ais) drawCar(ctx, SPRITES, c);
+  for (const c of state.ais) {
+    // FIX-ROUND (butir 2): solid flame tongue under a boosting car.
+    if (boostMult(c) > 1) fx.drawBoostFlame(ctx, c);
+    drawCar(ctx, SPRITES, c);
+  }
+  if (boostMult(state.player) > 1) fx.drawBoostFlame(ctx, state.player);
   drawCar(ctx, SPRITES, state.player);
   // player ring in the menu (gold, marks "YOU")
   if (state.mode === 'menu') {
     ctx.save();
     ctx.strokeStyle = C.gold; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.ellipse(state.player.x, state.player.y, 38, 30, state.player.angle, 0, 7); ctx.stroke();
+    ctx.restore();
+  }
+  // FIX-ROUND (butir 1): player marker IN-RACE — thin gold ring (same
+  // gold/size as the menu ring, lineWidth 2) + a floating gold "YOU"
+  // arrow above the player car. Drawn unrotated in world space with a
+  // 2 Hz bob; the arrow tip sits ~30 px above the car centre, so it
+  // never covers the car or its "07" number (~11 px). Racing,
+  // finishing, countdown and finished (parked winner) all show it.
+  if (state.mode === 'racing' || state.mode === 'finishing' || state.mode === 'countdown' || state.mode === 'finished') {
+    const p = state.player;
+    const bob = Math.sin(state.time * 4 * Math.PI) * 3; // 2 Hz, ±3 px
+    ctx.save();
+    ctx.strokeStyle = C.gold; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.ellipse(p.x, p.y, 38, 30, p.angle, 0, 7); ctx.stroke();
+    const ay = p.y - 52 + bob; // arrow centre ~52 px above the car
+    ctx.fillStyle = C.gold; ctx.strokeStyle = C.ink; ctx.lineWidth = 2; ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(p.x, ay + 10); ctx.lineTo(p.x - 12, ay - 8); ctx.lineTo(p.x + 12, ay - 8); ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.font = FONT(13); ctx.textAlign = 'center';
+    ctx.lineWidth = 4; ctx.strokeStyle = C.ink;
+    ctx.strokeText('YOU', p.x, ay - 14);
+    ctx.fillStyle = C.gold; ctx.fillText('YOU', p.x, ay - 14);
     ctx.restore();
   }
   ctx.restore();
@@ -561,19 +589,34 @@ function drawResultsScene() {
   drawWorld();
   const rank = rankCars(allCars());
   const leader = rank[0];
+  const T = state.track;
   // Q-01: a rival that has not finished shows "—" — no time, no gap.
   // The old code projected a finish time from the ranking lap (c.lap,
   // which over-counts by a lap for cars still racing), producing
   // impossible rows (P2 0:09.55 vs winner 0:49.13, gap +0.00s). A
   // missing time is honest; a projected one was wrong data on the
   // final screen. Finished rivals show their real finishTime and gap.
+  // FIX-ROUND (butir 5): an UNFINISHED rival no longer shows a bare
+  // "—" — it shows an HONEST estimated gap RANGE, labelled EST, never
+  // a fake exact time. Remaining distance = laps still to run x lap
+  // length − r; the range spans full effective top speed (optimistic)
+  // to 55% of it (corner pace), measured from the frozen finish clock
+  // (finishClock keeps the ~2.4 s the panel took to appear, so the
+  // gap counts from now, not from the winner's finish). Example:
+  // "EST +1.1–1.9s". No DNF is ever shown: no car in this game can
+  // fail to finish — every unfinished car is still racing, so an
+  // estimate range is the honest row, not a DNF.
   const rows = rank.map((c, i) => {
     if (c.finished && c.finishTime != null) {
       const t = c.finishTime;
       const gap = i === 0 ? '' : `+${Math.max(0, t - (leader.finishTime ?? state.totalTime)).toFixed(2)}s`;
       return { name: c === state.player ? 'YOU' : c.name, time: fmtTime(t), gap };
     }
-    return { name: c === state.player ? 'YOU' : c.name, time: '—', gap: '' };
+    const remaining = Math.max(0, (state.totalLaps - c.lapsDone) * T.lapLength - (c.r ?? 0));
+    const topEff = c.def.top * (c.baseFactor ?? 1) * (window.__EMBER_TEST.aiFactor ?? 1);
+    const lo = Math.max(0, state.finishClock + remaining / topEff - (leader.finishTime ?? state.totalTime));
+    const hi = Math.max(lo, state.finishClock + remaining / (0.55 * topEff) - (leader.finishTime ?? state.totalTime));
+    return { name: c === state.player ? 'YOU' : c.name, time: `EST +${lo.toFixed(1)}–${hi.toFixed(1)}s`, gap: '' };
   });
   state.resultsRows = rows; // test hook: driver asserts row contents (Q-01)
   const btns = drawResults(ctx, {
@@ -663,7 +706,9 @@ function frame(ts) {
       for (const c of allCars()) {
         if (boostMult(c) > 1) {
           const bx = c.x - Math.cos(c.angle) * 26, by = c.y - Math.sin(c.angle) * 26;
-          if (Math.random() < dt * 30) fx.spawnBoostFlame(bx, by);
+          // FIX-ROUND (butir 2): spawn 60/s (was 30/s) — ~60 flames
+          // live at full boost with the 0.5 s lifetime in fx.js.
+          if (Math.random() < dt * 60) fx.spawnBoostFlame(bx, by);
         }
       }
     }
@@ -702,7 +747,10 @@ function frame(ts) {
     drawWorld();
     drawHUD(ctx, SPRITES, hudView());
     if (state.raceTime < 0.3) drawStartLights(ctx, 3, true); // green flash with GO!
-    fx.drawSpeedLines(ctx, Math.abs(p.speed) / p.def.top);
+    // FIX-ROUND (butir 2): speed lines also fire during a boost from
+    // 75% top speed (see fx.drawSpeedLines) — the player boost always
+    // shows them, not only at peak speed.
+    fx.drawSpeedLines(ctx, Math.abs(p.speed) / p.def.top, boostMult(p) > 1);
     fx.drawBoostGlow(ctx, boostMult(p) > 1); // V2: gold edge pulse
     fx.drawMoment(ctx, true, playerScreen()); // F-02 stroke; Q-06 shift
     fx.drawToast(ctx);

@@ -53,14 +53,17 @@ export class FX {
     return this.showMoment('OVERTAKE!', C.paper, 72, 1.2, PRIO.OVERTAKE);
   }
 
-  // V2: the BOOST! moment — 72 px gold, 1.2 s, prio 3, 2 s cooldown.
+  // V2: the BOOST! moment — 72 px gold, 1.5 s, prio 3, 2 s cooldown.
   // Called only for the PLAYER's pickup (an AI boost shows flames +
   // speed lines on its car, not a moment).
+  // FIX-ROUND (butir 2): 1.2 -> 1.5 s + a gentle 0.15 s camera shake
+  // on pickup (same strength as GO!, game.js:615) so the boost lands.
   showBoost(now) {
     if (now - this.lastBoost < 2) { this.note('boost-cooldown', null); return false; }
     this.lastBoost = now;
+    this.shake = Math.max(this.shake, 0.15);
     this.showToast('BOOST!  +40% TOP SPEED', 1.5, 'boost');
-    return this.showMoment('BOOST!', C.gold, 72, 1.2, PRIO.BOOST);
+    return this.showMoment('BOOST!', C.gold, 72, 1.5, PRIO.BOOST);
   }
 
   showOffTrack(now) {
@@ -119,14 +122,42 @@ export class FX {
   }
 
   spawnBoostFlame(x, y) { // V2: flame trail behind a boosting car
+    // FIX-ROUND (butir 2): bigger, longer-lived flames — r 5-10 px
+    // (was 3-7), dur 0.50 s (was 0.35). Spawn rate 30 -> 60/s in
+    // game.js, so ~60 flames live at full boost (was ~21): a
+    // continuous trail, not sparse dots.
     for (let k = 0; k < 2; k++) {
       this.particles.push({
         x: x + (Math.random() - 0.5) * 14, y: y + (Math.random() - 0.5) * 14,
         vx: (Math.random() - 0.5) * 60, vy: (Math.random() - 0.5) * 60,
-        r: 3 + Math.random() * 4, t: 0, dur: 0.35,
-        color: k % 2 ? C.gold : C.ember, grow: 22,
+        r: 5 + Math.random() * 5, t: 0, dur: 0.5,
+        color: k % 2 ? C.gold : C.ember, grow: 24,
       });
     }
+  }
+
+  // FIX-ROUND (butir 2): solid flame tongue behind a boosting car —
+  // a flickering orange->yellow triangle ~44 px long, 26 px wide at
+  // the base, drawn under the sprite so the trail reads as continuous
+  // fire rather than loose particles alone.
+  drawBoostFlame(ctx, car) {
+    const fl = 0.85 + 0.15 * Math.sin(this.time * 40 + car.x); // flicker
+    const len = 44 * fl, wdt = 26;
+    const bx = car.x - Math.cos(car.angle) * 24, by = car.y - Math.sin(car.angle) * 24;
+    const tx = bx - Math.cos(car.angle) * len, ty = by - Math.sin(car.angle) * len;
+    const nx = -Math.sin(car.angle), ny = Math.cos(car.angle);
+    const grad = ctx.createLinearGradient(bx, by, tx, ty);
+    grad.addColorStop(0, 'rgba(255,196,66,0.95)');
+    grad.addColorStop(0.5, 'rgba(255,107,53,0.85)');
+    grad.addColorStop(1, 'rgba(255,107,53,0)');
+    ctx.save();
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(bx + nx * wdt / 2, by + ny * wdt / 2);
+    ctx.lineTo(tx, ty);
+    ctx.lineTo(bx - nx * wdt / 2, by - ny * wdt / 2);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
   }
 
   spawnBurst(x, y, n = 10) { // white burst on the car just overtaken
@@ -239,9 +270,13 @@ export class FX {
   }
 
   // speed lines — V-08: only at frame edges, only above 90% top speed
-  drawSpeedLines(ctx, frac) {
-    if (frac <= 0.9) return;
-    const a = Math.min(0.3, (frac - 0.9) * 3);
+  // FIX-ROUND (butir 2): while BOOSTING the threshold drops to 75%
+  // top speed, so speed lines run for the whole boost instead of
+  // only at its peak. Outside a boost the 90% rule is unchanged.
+  drawSpeedLines(ctx, frac, boosting = false) {
+    const thr = boosting ? 0.75 : 0.9;
+    if (frac <= thr) return;
+    const a = Math.min(0.35, (frac - thr) * 3 + (boosting ? 0.12 : 0));
     ctx.strokeStyle = `rgba(245,245,240,${a})`;
     ctx.lineWidth = 2;
     for (let k = 0; k < 10; k++) {
@@ -277,12 +312,16 @@ export class FX {
       && avoid.y > cy - 45 && avoid.y < cy + 45) cy = 470;
     this.momentCy = cy;
     const a = m.t > m.dur - 0.3 ? Math.max(0, (m.dur - m.t) / 0.3) : 1;
+    // FIX-ROUND (butir 2): BOOST! pops in — scale 1.3 -> 1.0 over the
+    // first 0.15 s, then holds. Every other moment stays static.
+    const scale = (m.text === 'BOOST!' && m.t < 0.15) ? 1.3 - (0.3 / 0.15) * m.t : 1;
     ctx.save(); ctx.globalAlpha = a;
+    ctx.translate(LAYOUT.moment.cx, cy); ctx.scale(scale, scale);
     ctx.font = FONT(m.size); ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
     ctx.lineWidth = scrim ? 6 : 4; ctx.strokeStyle = C.ink;
     ctx.lineJoin = 'round';
-    ctx.strokeText(m.text, LAYOUT.moment.cx, cy);
-    ctx.fillStyle = m.color; ctx.fillText(m.text, LAYOUT.moment.cx, cy);
+    ctx.strokeText(m.text, 0, 0);
+    ctx.fillStyle = m.color; ctx.fillText(m.text, 0, 0);
     ctx.restore(); ctx.textAlign = 'left';
   }
 
