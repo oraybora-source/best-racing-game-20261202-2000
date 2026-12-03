@@ -106,6 +106,19 @@ export function drawMinimap(ctx, v, x, y, w, h) {
   // finish marker (paper square at the finish index)
   const [fxp, fyp] = mp(ctr[v.finishIndex]);
   ctx.fillStyle = C.paper; ctx.fillRect(fxp - 5, fyp - 3, 10, 6);
+  // V2 boost boxes: gold square (active) / dim hollow square (respawning)
+  if (v.boxes) {
+    for (const b of v.boxes) {
+      const [bx, by] = mp({ x: b.x, y: b.y });
+      if (b.active) {
+        ctx.fillStyle = C.gold; ctx.fillRect(bx - 4, by - 4, 8, 8);
+        ctx.strokeStyle = C.ink; ctx.lineWidth = 1; ctx.strokeRect(bx - 4, by - 4, 8, 8);
+      } else {
+        ctx.strokeStyle = 'rgba(255,196,66,0.45)'; ctx.lineWidth = 1;
+        ctx.strokeRect(bx - 4, by - 4, 8, 8);
+      }
+    }
+  }
   for (const c of v.cars) {
     const [px, py] = mp({ x: c.x, y: c.y });
     ctx.beginPath(); ctx.arc(px, py, 6, 0, 7);

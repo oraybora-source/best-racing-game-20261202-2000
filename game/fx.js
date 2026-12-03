@@ -8,7 +8,9 @@
 import { C, FONT, LAYOUT } from './consts.js';
 
 // Moment priorities — FEEDBACK_MAPPING §5 (high beats low).
-export const PRIO = { OFFTRACK: 1, OVERTAKE: 2, GO: 3, LAP: 4, FINAL_LAP: 5, FINISH: 6, PHOTO: 6 };
+// V2: BOOST 3 sits above OVERTAKE 2 and below LAP 4 (brief V2 §3.4) —
+// a boost never cuts a lap announcement; GO stays 3 (equal prio queues).
+export const PRIO = { OFFTRACK: 1, OVERTAKE: 2, GO: 3, BOOST: 3, LAP: 4, FINAL_LAP: 5, FINISH: 6, PHOTO: 6 };
 
 export class FX {
   constructor() {
@@ -21,6 +23,7 @@ export class FX {
     this.lastOvertake = -99;
     this.lastOffTrack = -99;
     this.lastScrape = -99;
+    this.lastBoost = -99; // V2: BOOST! moment cooldown (2 s, like OVERTAKE)
     this.shake = 0; // camera shake timer (scrape only, max 0.25 s)
     this.momentCy = null; // screen y the active moment is drawn at (Q-06 test hook)
     this.log = [];         // event log for the test driver (window.__EMBER)
@@ -48,6 +51,16 @@ export class FX {
     if (now - this.lastOvertake < 2) { this.note('overtake-cooldown', null); return false; }
     this.lastOvertake = now;
     return this.showMoment('OVERTAKE!', C.paper, 72, 1.2, PRIO.OVERTAKE);
+  }
+
+  // V2: the BOOST! moment — 72 px gold, 1.2 s, prio 3, 2 s cooldown.
+  // Called only for the PLAYER's pickup (an AI boost shows flames +
+  // speed lines on its car, not a moment).
+  showBoost(now) {
+    if (now - this.lastBoost < 2) { this.note('boost-cooldown', null); return false; }
+    this.lastBoost = now;
+    this.showToast('BOOST!  +40% TOP SPEED', 1.5, 'boost');
+    return this.showMoment('BOOST!', C.gold, 72, 1.2, PRIO.BOOST);
   }
 
   showOffTrack(now) {
@@ -91,6 +104,27 @@ export class FX {
       this.particles.push({
         x, y, vx: (Math.random() - 0.5) * 260, vy: (Math.random() - 0.5) * 260,
         r: 2 + Math.random() * 3, t: 0, dur: 0.3, color: C.yellow, spark: true,
+      });
+    }
+  }
+
+  spawnBoostBurst(x, y, n = 24) { // V2: gold burst when a box is taken
+    for (let k = 0; k < n; k++) {
+      this.particles.push({
+        x, y, vx: (Math.random() - 0.5) * 300, vy: (Math.random() - 0.5) * 300,
+        r: 2 + Math.random() * 4, t: 0, dur: 0.5,
+        color: k % 2 ? C.gold : C.ember, spark: true,
+      });
+    }
+  }
+
+  spawnBoostFlame(x, y) { // V2: flame trail behind a boosting car
+    for (let k = 0; k < 2; k++) {
+      this.particles.push({
+        x: x + (Math.random() - 0.5) * 14, y: y + (Math.random() - 0.5) * 14,
+        vx: (Math.random() - 0.5) * 60, vy: (Math.random() - 0.5) * 60,
+        r: 3 + Math.random() * 4, t: 0, dur: 0.35,
+        color: k % 2 ? C.gold : C.ember, grow: 22,
       });
     }
   }
@@ -192,6 +226,18 @@ export class FX {
     ctx.globalAlpha = 1;
   }
 
+  // V2: gold edge pulse while the PLAYER is boosting (brief V2 §3.4 —
+  // "denyut gold di tepi layar"). Screen-space, drawn after the world.
+  drawBoostGlow(ctx, on) {
+    if (!on) return;
+    const a = 0.10 + 0.08 * Math.sin(this.time * 4 * Math.PI); // 2 Hz
+    ctx.save();
+    ctx.strokeStyle = `rgba(255,196,66,${a.toFixed(3)})`;
+    ctx.lineWidth = 14;
+    ctx.strokeRect(7, 7, 1280 - 14, 720 - 14);
+    ctx.restore();
+  }
+
   // speed lines — V-08: only at frame edges, only above 90% top speed
   drawSpeedLines(ctx, frac) {
     if (frac <= 0.9) return;
@@ -250,7 +296,7 @@ export class FX {
     const w = Math.min(484, Math.ceil(ctx.measureText(t.text).width) + 48);
     const x = 640 - w / 2, y = LAYOUT.toastY;
     ctx.fillStyle = 'rgba(20,21,26,0.92)';
-    ctx.strokeStyle = t.kind === 'warn' ? C.gold : C.paper; ctx.lineWidth = 2;
+    ctx.strokeStyle = (t.kind === 'warn' || t.kind === 'boost') ? C.gold : C.paper; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.roundRect(x, y, w, 42, 10); ctx.fill(); ctx.stroke();
     ctx.fillStyle = C.paper; ctx.textAlign = 'center';
     ctx.fillText(t.text, 640, y + 28);

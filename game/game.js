@@ -18,9 +18,10 @@
 import { W, H, C, FONT, LAYOUT, fmtTime, kmh } from './consts.js';
 import { Track } from './track.js';
 import { FX, PRIO } from './fx.js';
+import { BoostBoxes } from './boost.js';
 import {
   CAR_DEFS, AI_DEFS, mkCar, placeOnTrack, resetGrid, autopilotDrive,
-  rankCars, updatePlayer, updateAI, collideCars, drawCar,
+  rankCars, updatePlayer, updateAI, collideCars, drawCar, boostMult,
   PARK_SLOTS, parkFinishedCar,
 } from './cars.js';
 import { panel, drawHUD, drawMinimap, drawStartLights, drawMenu, drawPause, drawResults, menuCards } from './hud.js';
@@ -83,6 +84,7 @@ const ASSET_LIST = [
   ['ines_straight', 'assets/ines_straight.png'],
   ['rook_straight', 'assets/rook_straight.png'],
   ['flagSheet', 'assets/flag_wave_sheet.png'],
+  ['boostBox', 'assets/boost_box.png'], // V2: boost cube sprite (raster)
   ['iconFlag', 'assets/hud_icon_flag.png'],
   ['iconSpeed', 'assets/hud_icon_speed.png'],
   ['iconPos', 'assets/hud_icon_pos.png'],
@@ -96,7 +98,7 @@ const state = {
   time: 0, raceTime: 0, countdownT: 0, resumeT: 0,
   lap: 1, lapStart: 0, lapTimes: [], bestLap: null, totalLaps: TOTAL_LAPS[PARAMS.track],
   carKey: PARAMS.car, trackKey: PARAMS.track,
-  track: null, player: null, ais: [],
+  track: null, player: null, ais: [], boostBoxes: null, // V2 boost cubes
   finishGlow: 0, zoom: 1, zoomTarget: 1,
   cam: { x: 870, y: 300 }, // camera centre (world)
   lastPos: 4, posBlink: 0,
@@ -114,6 +116,8 @@ function allCars() { return [state.player, ...state.ais]; }
 function buildRace() {
   state.track = new Track(state.trackKey);
   state.totalLaps = TOTAL_LAPS[state.trackKey];
+  // V2: two boost cubes per lap, at the arc positions of LEMBAR_ANGKA §5.
+  state.boostBoxes = new BoostBoxes(state.track, state.trackKey);
   const def = CAR_DEFS[state.carKey];
   state.player = mkCar({ ...def, color: state.carKey === 'falcon' ? C.ember : C.teal }, state.track, 0, 0);
   state.player.isPlayer = true;
@@ -244,6 +248,8 @@ function finishSequence(dt) {
   state.finishSeqT += dt;
   state.finishClock += dt;
   const T = window.__EMBER_TEST;
+  // V2: AI still racing toward the line can take boost boxes here too.
+  if (state.boostBoxes) state.boostBoxes.update(dt, state.ais, fx, null);
   for (const a of state.ais) {
     if (!a.finished) {
       updateAI(state.track, a, dt, state.player, { aiFactor: T.aiFactor });
@@ -444,16 +450,18 @@ function drawWorld() {
     }
   }
   ctx.restore();
-  // finish-line glow on FINAL LAP (1 s, gold)
+  // finish-line glow on FINAL LAP (1 s, gold) — V2: 160 wide (was 110)
   if (state.finishGlow > 0) {
     const f = T.finishPoint(), t = T.tangentAt(T.finishIndex);
     ctx.save();
     ctx.globalAlpha = state.finishGlow * (0.5 + 0.5 * Math.sin(state.time * 10));
     ctx.translate(f.x, f.y); ctx.rotate(t.ang);
-    ctx.fillStyle = C.gold; ctx.fillRect(-18, -55, 36, 110);
+    ctx.fillStyle = C.gold; ctx.fillRect(-18, -80, 36, 160);
     ctx.restore();
   }
   fx.drawWorld(ctx, SPRITES, T);
+  // V2 boost cubes (world space, under the cars)
+  if (state.boostBoxes) state.boostBoxes.draw(ctx, SPRITES, state.time);
   for (const c of state.ais) drawCar(ctx, SPRITES, c);
   drawCar(ctx, SPRITES, state.player);
   // player ring in the menu (gold, marks "YOU")
@@ -499,6 +507,7 @@ function hudView() {
     reverse: p.speed < -1, time: state.time,
     behindP1: leader === p ? 0 : gapS,
     centre: T.centre, playerIdx: p.idx, finishIndex: T.finishIndex,
+    boxes: state.boostBoxes ? state.boostBoxes.minimap() : [], // V2 minimap dots
     cars: allCars().map(c => ({ x: c.x, y: c.y, color: c.color, isPlayer: c === p })),
   };
 }
@@ -513,7 +522,12 @@ function drawMenuScene() {
   // 129 px south lifts both boards clear of the hint bar and the cards
   // (re-probed after the change); Ember is already clean (0 collisions
   // at any phase) and keeps offset 0.
-  const MENU_CAM_OFF = { ember: { x: 0, y: 0 }, comet: { x: 0, y: 129 } };
+  // V2 (LEMBAR_ANGKA §7 G-2): 129 -> 113 — the 129 shift left the
+  // COMET SWEEPER board peeking 24 px at the bottom-left edge (behind
+  // the FALCON GT card) and the OASIS label clipped under the hint bar.
+  // At 113 (cam y 834.4) SWEEPER clears the cards by 1.6 px and
+  // SHARP TURN! clears the hint bar by 1.4 px (window cam y 833-836).
+  const MENU_CAM_OFF = { ember: { x: 0, y: 0 }, comet: { x: 0, y: 113 } };
   const off = MENU_CAM_OFF[state.trackKey];
   updateCamera(1 / 60, { x: g.x + pan + off.x, y: g.y + off.y }, 1);
   drawWorld();
@@ -639,6 +653,20 @@ function frame(ts) {
         fx.note('ai-finish', `${a.name} ${fmtTime(a.finishTime)}`);
       }
     }
+    // V2 boost: pickup check for every car (player + AI, same rules) +
+    // flame trails behind every boosting car + gold edge pulse for the
+    // player's boost. The pickup handler fires the BOOST! moment.
+    // QV-01: state.lap is passed so the first box stays reserved for
+    // the player while they are in lap 1 (see boost.js).
+    if (state.boostBoxes) {
+      state.boostBoxes.update(dt, allCars(), fx, () => fx.showBoost(state.raceTime), state.lap);
+      for (const c of allCars()) {
+        if (boostMult(c) > 1) {
+          const bx = c.x - Math.cos(c.angle) * 26, by = c.y - Math.sin(c.angle) * 26;
+          if (Math.random() < dt * 30) fx.spawnBoostFlame(bx, by);
+        }
+      }
+    }
     // FIX2 C11-01: start separation — floor 80 px for the first 4 s
     // (not 60: the car sprite is 72 px long, so a 60 centre gap still
     // overlaps nose-to-tail; 80 leaves 8 px visual clearance in any
@@ -675,6 +703,7 @@ function frame(ts) {
     drawHUD(ctx, SPRITES, hudView());
     if (state.raceTime < 0.3) drawStartLights(ctx, 3, true); // green flash with GO!
     fx.drawSpeedLines(ctx, Math.abs(p.speed) / p.def.top);
+    fx.drawBoostGlow(ctx, boostMult(p) > 1); // V2: gold edge pulse
     fx.drawMoment(ctx, true, playerScreen()); // F-02 stroke; Q-06 shift
     fx.drawToast(ctx);
   } else if (state.mode === 'paused') {
@@ -738,6 +767,16 @@ function expose() {
     confetti: fx.confetti.length,
     moment: fx.moment ? fx.moment.text : null,
     toast: fx.toast ? fx.toast.text : null,
+    // V2 boost (test hook): live multiplier + box states
+    boost: p ? {
+      mult: +boostMult(p).toFixed(2), t: +Math.max(0, p.boostT).toFixed(2),
+      ease: +Math.max(0, p.boostEase).toFixed(2),
+      boxes: state.boostBoxes ? state.boostBoxes.boxes.map(b => ({
+        s: b.s, x: Math.round(b.x), y: Math.round(b.y),
+        active: b.active, respawnT: +b.respawnT.toFixed(1),
+        reserved: !!b.reserved, // QV-01: first box reserved for player in lap 1
+      })) : [],
+    } : null,
     car: state.carKey, track: state.trackKey,
     lapTimes: state.lapTimes.map(t => +t.toFixed(2)),
     bestLap: state.bestLap ? +state.bestLap.toFixed(2) : null,

@@ -28,6 +28,7 @@ export function mkCar(def, track, u, lateral) {
     angle: t.ang, speed: 0, steer: 0, slip: 0, roll: 0,
     idx: i, dist: 0, lap: 1, lapsDone: 0, cp: 0, prevR: 0, r: 0,
     finished: false, finishTime: null, braking: false, w: def.w, h: def.h,
+    boostT: 0, boostEase: 0, // V2 boost: seconds left at x1.40 / ease-out
   };
 }
 
@@ -71,13 +72,13 @@ export function resetGrid(track, player, ais) {
 // VEX/INES/ROOK within 34 px at the line). A finished AI now pulls into
 // a staggered slot beside the line: lateral -44/0/+44 with a -40/+30
 // arc stagger, so neighbouring slots are 83+ px apart and every slot
-// stays on the road (lat <= 44 < trackWidth/2 = 55). Slots are handed
+// stays on the road (lat <= 44 < trackWidth/2 = 80, V2: was 55). Slots are handed
 // out in finish order; the caller owns the counter.
 export const PARK_SLOTS = [
   { lat: -44, ds: -40 },
   { lat: 0, ds: 30 },
   { lat: 44, ds: -40 },
-];
+]; // slots handed out in finish order (see comment above)
 export function parkFinishedCar(track, car, slot) {
   const f = track.finishPoint();
   const t = track.tangentAt(track.finishIndex);
@@ -87,6 +88,28 @@ export function parkFinishedCar(track, car, slot) {
   car.angle = t.ang;
   car.speed = 0;
 }
+
+// V2 boost (LEMBAR_ANGKA_V2 §4): +40% top speed for 3.0 s, then a
+// 0.5 s linear ease-out 1.40 -> 1.00 so the speed never snaps down in
+// one frame (728 -> 520 in a frame would feel like hitting a wall).
+// The multiplier applies to `top` only — never a teleport — so a boost
+// cannot skip a checkpoint or the finish line (max 13.5 px/frame vs
+// 1050 px smallest checkpoint gap and the 400 px finish window).
+export const BOOST_MULT = 1.40, BOOST_DURATION = 3.0, BOOST_EASE = 0.5;
+export function boostMult(car) {
+  if (car.boostT > 0) return BOOST_MULT;
+  if (car.boostEase > 0) return 1 + 0.4 * (car.boostEase / BOOST_EASE);
+  return 1;
+}
+export function tickBoost(car, dt) {
+  if (car.boostT > 0) {
+    car.boostT -= dt;
+    if (car.boostT <= 0) { car.boostT = 0; car.boostEase = BOOST_EASE; }
+  } else if (car.boostEase > 0) {
+    car.boostEase = Math.max(0, car.boostEase - dt);
+  }
+}
+export function effectiveTop(car) { return car.def.top * boostMult(car); }
 
 // Pure-pursuit steering toward a look-ahead point on the centreline.
 // `latOff` shifts the target point sideways (overtaking offset).
@@ -110,8 +133,10 @@ function steerTo(track, car, lookMul = 0.28, gain = 2.4, latOff = 0) {
 // driver is a fair stand-in for a skilled human, not a slow one.
 export function autopilotDrive(track, car, dt, opts = {}, others = []) {
   const def = car.def;
+  // V2: the autopilot also uses the boosted top — otherwise it would
+  // brake back to the normal top the moment it picks up a box.
   const turnAhead = track.maxTurnAhead(car.idx, 20);
-  const targetSpeed = Math.max(190, def.top - turnAhead * 260) * (opts.pace ?? 1);
+  const targetSpeed = Math.max(190, effectiveTop(car) - turnAhead * 260) * (opts.pace ?? 1);
   const drifting = opts.forceDrift || (turnAhead > 0.9 && car.speed > 260);
   car.dbgTarget = targetSpeed; car.dbgTurn = turnAhead; car.dbgDrift = drifting;
   // Overtake: if a car is 10–160 px ahead on (near) the centreline,
@@ -148,17 +173,19 @@ export function rankCars(cars) {
   });
 }
 
-// Shared step: move a car along its heading, clamp to the 135 px wall.
+// Shared step: move a car along its heading, clamp to the 160 px wall
+// (V2: was 135 — the wall sits 80 px outside the 160 asphalt edge,
+// same relationship as v1: 160 = 80 + 80).
 function integrate(track, car, dt, fx) {
   car.x += Math.cos(car.angle) * car.speed * dt;
   car.y += Math.sin(car.angle) * car.speed * dt;
   const near = track.nearestIdx(car.x, car.y, car.idx);
   car.idx = near.i; car.dist = near.dist;
-  if (near.dist > 135) { // invisible wall (C-15: no visual marker — noted)
+  if (near.dist > 160) { // invisible wall (C-15: no visual marker — noted)
     const nx = (car.x - track.centre[near.i].x) / near.dist;
     const ny = (car.y - track.centre[near.i].y) / near.dist;
-    car.x = track.centre[near.i].x + nx * 135;
-    car.y = track.centre[near.i].y + ny * 135;
+    car.x = track.centre[near.i].x + nx * 160;
+    car.y = track.centre[near.i].y + ny * 160;
     const ta = track.tangentAt(near.i).ang;
     const norm = a => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
     const want = Math.abs(norm(ta + Math.PI - car.angle)) < Math.abs(norm(ta - car.angle)) ? ta + Math.PI : ta;
@@ -180,10 +207,12 @@ function integrate(track, car, dt, fx) {
 // driver is the autopilot. `ev` receives lap/finish events.
 export function updatePlayer(track, p, dt, input, fx, ev) {
   const def = p.def;
+  tickBoost(p, dt); // V2: advance the boost timer (3.0 s + 0.5 s ease-out)
   const near = track.nearestIdx(p.x, p.y, p.idx);
   p.idx = near.i; p.dist = near.dist;
   const offTrack = p.dist > track.trackWidth / 2;
-  const top = offTrack ? def.top * 0.55 : def.top;
+  // V2: boost multiplies the top speed (off-track penalty applies first).
+  const top = (offTrack ? def.top * 0.55 : def.top) * boostMult(p);
   const accel = offTrack ? def.accel * 0.45 : def.accel;
   if (input.throttle) p.speed += accel * dt;
   if (input.brake) p.speed -= def.brake * dt;
@@ -234,6 +263,7 @@ export function updatePlayer(track, p, dt, input, fx, ev) {
 // fixed arc gap behind the player (photo-finish test hook only).
 export function updateAI(track, car, dt, player, opts = {}) {
   const def = car.def;
+  tickBoost(car, dt); // V2: AI boost ticks exactly like the player's
   if (opts.shadow) {
     // TEST ONLY (photo finish): hold a fixed arc gap behind the player
     // on total progress (lap*LAP + r), so the two finish ~gap/speed
@@ -249,16 +279,18 @@ export function updateAI(track, car, dt, player, opts = {}) {
   } else {
     car.steer = steerTo(track, car, 0.25, 2.2);
     const turnAhead = track.maxTurnAhead(car.idx, 12);
-    let target = def.top * car.baseFactor * (opts.aiFactor ?? 1) - turnAhead * 260;
+    // V2: AI target also uses the boosted top (AI may take boxes, same
+    // rules as the player — brief V2 §3.3).
+    let target = def.top * car.baseFactor * (opts.aiFactor ?? 1) * boostMult(car) - turnAhead * 260;
     if (!isFinite(target)) target = def.top * 0.9; // never trust a NaN target
     const gap = (player.r ?? 0) - (car.r ?? 0); // rubber-band ±6%
     if (gap > 400) target *= 1.06; else if (gap < -400) target *= 0.94;
-    target = Math.max(160, Math.min(def.top, target));
+    target = Math.max(160, Math.min(effectiveTop(car), target));
     car.dbgTarget = target; car.dbgTurn = turnAhead;
     if (car.speed < target) car.speed += 300 * dt;
     else car.speed -= 500 * dt;
   }
-  car.speed = Math.max(-120, Math.min(def.top, car.speed));
+  car.speed = Math.max(-120, Math.min(effectiveTop(car), car.speed));
   const spdF = Math.min(1, Math.abs(car.speed) / 150);
   car.angle += car.steer * 3.0 * spdF * dt;
   // glue AI near its racing line (prototype simplification, kept)

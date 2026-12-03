@@ -76,6 +76,9 @@ export class Track {
 
   sOf(idx) { return this.centre[idx].s; }
 
+  // World position of the centreline at arc position s (V2 boost boxes).
+  pointAtS(s) { return this.centre[this.idxAtS(s)]; }
+
   maxTurnAhead(idx, n) {
     let m = 0;
     for (let k = 0; k < n; k++) m = Math.max(m, this.turn[(idx + k) % this.NL]);
@@ -106,17 +109,21 @@ export class Track {
     return best ? { name: best.name, dist: bestD } : null;
   }
 
-  // Wall marker (FIX2, C-15): the invisible wall clamps cars at 135 px
-  // from the centreline, but nothing in the world showed it — the
-  // Critic hit it with no visual warning before the SCRAPE! toast.
-  // The wall is drawn as a dashed fence line + posts at 128 px offset
-  // (just inside the clamp), in world space under the cars. Runs break
-  // where the line would cross a board rect (a line through board text
-  // would read as a defect); it passes behind trees/stands, which reads
-  // as a fence behind them. Cached per track (geometry never changes).
+  // Wall marker (FIX2, C-15): the invisible wall clamps cars at 160 px
+  // from the centreline (V2: was 135 — the wall sits 80 px outside the
+  // 160 asphalt edge, same relationship as v1), but nothing in the world
+  // showed it — the Critic hit it with no visual warning before the
+  // SCRAPE! toast. The wall is drawn as a dashed fence line + posts at
+  // 153 px offset (V2: was 128 — 73 px outside the asphalt edge, 7 px
+  // inside the clamp, same as v1), in world space under the cars. Runs
+  // break where the line would cross a board rect (a line through board
+  // text would read as a defect); it passes behind trees/stands, which
+  // reads as a fence behind them. Cached per track (geometry never
+  // changes). V2 note: the fence now breaks around the DUNE VIEW board
+  // (edge 148.7 < 153) — by design, same class as the v1 gaps.
   wallRuns() {
     if (this._wallRuns) return this._wallRuns;
-    const OFF = 128, STEP = 2;
+    const OFF = 153, STEP = 2;
     const runs = [];
     for (const side of [1, -1]) {
       let run = [];
