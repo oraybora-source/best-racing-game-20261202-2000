@@ -1,0 +1,10 @@
+# Test-system working files — kept on disk, never in the entry repo.
+stages/
+reports/
+kit-ref/
+ORCHESTRATOR_DECISIONS.md
+# Local program output (main.ts writes here with MAKEFUN_OUTPUT_DIR=out).
+out/
+out2/
+# Transcript bundle (built at submit time, outside the repo).
+*.tar.gz
