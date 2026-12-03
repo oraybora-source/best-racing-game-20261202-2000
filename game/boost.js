@@ -1,37 +1,20 @@
-/* EMBERLINE GP — boost boxes (Stage 8-engineering, RACING V2).
- * One job: the two boost cubes per lap per track (LEMBAR_ANGKA_V2 §5).
- * A box is a floating gold cube (44x44 world px) on the racing line
- * (lat 0) at a fixed arc position s. Any car (player or AI, same rules)
- * whose centre comes within 40 px picks it up: +40% top speed for
- * 3.0 s + 0.5 s ease-out (the multiplier itself lives in cars.js —
- * boostMult / tickBoost). The box then respawns after 8.0 s with a
- * 0.5 s fade-in + sparkle. Boost is a multiplier on `top`, never a
- * teleport, so it cannot skip a checkpoint or the finish line
- * (max 13.5 px/frame vs 1050 px smallest checkpoint gap, §4).
+/* EMBERLINE GP — skill boxes V3 (SKILL_DESIGN_V3.md §2).
+ * Generalisation of the V2 boost boxes: the same 2 cubes per lap per
+ * track, same positions (BOOST_S), same 44x44 size, same 40 px pickup
+ * radius (48 px player on the reserved first box in lap 1), same
+ * 8.0 s respawn + 0.5 s fade-in — but each box now holds one of 5
+ * skills (loot table §2.2) and shows a coloured cube per content
+ * (§2.3). Pickup no longer boosts directly: the item goes into the
+ * car's 2-slot inventory (skills.js giveSkill); the caller decides
+ * immediate use (AI + autopilot use BOOST at once, §10.3).
  *
- * QV-01 FIX (Stage 08b, Agent 7b): the FIRST box of each track
- * (Ember s 900, Comet s 2370) is reserved for the player during lap 1
- * — AI may not take it until lap 2, or until the player takes it,
- * whichever comes first. Root cause (Critic §6 QV-01, reproduced by
- * this stage's own baseline driver): the front-row AI reach the first
- * box ~1 s before the player and, with an 8 s respawn, take it again
- * before the player ever gets a lap-1 shot — Ember af100 measured
- * 0/7 player pickups, maxMult 1.00. The reservation changes NO other
- * rule: box positions, pickup radius (40), respawn (8.0 s), boost
- * speed/duration, and all AI behaviour are untouched; the second box
- * stays open to everyone from lap 1, and the reserved box goes back
- * to normal rules from lap 2.
- * Second half of the fix (same stage): the reservation ALONE did not
- * deliver the boost — the lap-1 probe measured the autopilot player's
- * closest approach to the reserved box at 41.2 px (Ember) / 43.6 px
- * (Comet), just outside the 40 px circle, because the opening-scrum
- * line runs at lat ±42 (autopilot overtake offset). So on the reserved
- * box in lap 1 the PLAYER picks up at 48 px (BOOST_PICKUP_R_PLAYER_
- * RESERVED). That is the only radius exception: AI never gets it, and
- * from lap 2 the box is 40 px for everyone, as is the second box.
+ * QV-01 (kept): the FIRST box (Ember s 900, Comet s 2370) is reserved
+ * for the player during lap 1 AND always contains BOOST on race start
+ * (§2.4). After the player takes it (or lap 1 ends) it respawns as a
+ * normal box (re-rolled content) and the reservation ends.
  */
 import { C } from './consts.js';
-import { BOOST_MULT, BOOST_DURATION, BOOST_EASE } from './cars.js';
+import { rollSkill, giveSkill, skillColor } from './skills.js';
 
 export const BOOST_S = {
   ember: [900, 5245],
@@ -39,68 +22,59 @@ export const BOOST_S = {
 };
 export const BOOST_SIZE = 44;      // world px (cube edge)
 export const BOOST_PICKUP_R = 40;  // centre-to-centre px
-// QV-01 (radius): the autopilot's opening-scrum line runs at lat ±42
-// (overtake offset, cars.js) — measured closest approach to the
-// reserved first box in lap 1 was 41.2 px (Ember) / 43.6 px (Comet),
-// just OUTSIDE the 40 px circle, so the reservation alone did not
-// deliver the boost. On the reserved box in lap 1 the PLAYER gets a
-// 48 px radius, so the reservation is a real guarantee for the line
-// the player actually drives; the car still visibly grazes the cube
-// (44 px wide + 30 px glow) at that range, and a car hugging the far
-// edge (lat ±55) still does NOT take it. AI never gets the wider
-// radius, and from lap 2 the box is 40 px for everyone.
 export const BOOST_PICKUP_R_PLAYER_RESERVED = 48;
 export const BOOST_RESPAWN = 8.0;  // s per box
 
 export class BoostBoxes {
-  constructor(track, trackKey) {
+  constructor(track, trackKey, opts = {}) {
     this.boxes = BOOST_S[trackKey].map((s, i) => {
       const p = track.pointAtS(s);
-      // QV-01: boxes[0] is the first box of the track — reserved for the
-      // player during lap 1 (see update()). boxes[1] is open to everyone.
-      return { s, x: p.x, y: p.y, active: true, respawnT: 0, fadeT: 0, reserved: i === 0 };
+      // §2.4: box 0 starts as BOOST (guaranteed, lap 1). Box 1 rolls.
+      // ?skillbox=<type> forces both boxes (staging/QA only, §16).
+      const content = opts.forceContent || (i === 0 ? 'boost' : rollSkill());
+      return { s, x: p.x, y: p.y, active: true, respawnT: 0, fadeT: 0, reserved: i === 0, content, firstBox: i === 0 };
     });
   }
 
-  // dt: frame time; cars: all cars; fx: FX (moments/toasts/particles/log);
-  // onPlayerPickup: called with the box when the PLAYER takes one.
-  // playerLap: the player's checkpoint-gated display lap (state.lap in
-  // game.js) — 1 while the player is in lap 1. Undefined = reservation
-  // off (menu / finish sequence, where the player is not racing).
-  update(dt, cars, fx, onPlayerPickup, playerLap) {
+  // dt: frame time; cars: all cars; fx: FX; onPickup(box, car, content,
+  // slotIdx): notification for the caller (toast / immediate AI use);
+  // playerLap: player's display lap (1 = reservation live);
+  // raceTime: race clock, stamped as the skill's acquiredT (§3.2).
+  update(dt, cars, fx, onPickup, playerLap, raceTime = 0) {
     for (const b of this.boxes) {
       if (!b.active) {
         b.respawnT -= dt;
         if (b.respawnT <= 0) {
           b.active = true; b.respawnT = 0; b.fadeT = 0.5;
+          // §2.2: content is re-rolled on every respawn.
+          b.content = rollSkill();
           fx.spawnBoostBurst(b.x, b.y, 10);
-          fx.note('boost-respawn', `s ${b.s}`);
+          fx.note('boost-respawn', `s ${b.s} now ${b.content}`);
         }
         continue;
       }
       if (b.fadeT > 0) b.fadeT -= dt;
+      // §2.4: lap 1 over and the first box was never taken — its
+      // guaranteed BOOST lapses; it becomes a normal rolled box.
+      if (b.firstBox && b.reserved && playerLap > 1) {
+        b.reserved = false;
+        b.content = rollSkill();
+        fx.note('boost-reserve-end', `s ${b.s} now ${b.content}`);
+      }
       for (const c of cars) {
         if (c.finished) continue;
-        // QV-01: while the player is still in lap 1, the reserved first
-        // box is the player's alone — an AI driving over it does NOT
-        // take it. The reservation ends the moment the player takes the
-        // box (it respawns as a normal box) or the player leaves lap 1
-        // (playerLap > 1), whichever comes first. The player is checked
-        // first in the cars list, so a same-frame contest goes to them.
         if (b.reserved && playerLap === 1 && !c.isPlayer) continue;
-        // QV-01 (radius): on the reserved box in lap 1 the player
-        // picks up at 48 px (see BOOST_PICKUP_R_PLAYER_RESERVED);
-        // everyone else, everywhere else, stays at 40 px.
         const radius = (b.reserved && playerLap === 1 && c.isPlayer)
           ? BOOST_PICKUP_R_PLAYER_RESERVED : BOOST_PICKUP_R;
         const d = Math.hypot(c.x - b.x, c.y - b.y);
         if (d < radius) {
           b.active = false; b.respawnT = BOOST_RESPAWN;
           if (c.isPlayer) b.reserved = false; // taken by the player: free forever
-          c.boostT = BOOST_DURATION; c.boostEase = 0;
+          const content = b.content;
+          const slotIdx = giveSkill(c, content, raceTime, fx);
           fx.spawnBoostBurst(b.x, b.y, 24);
-          fx.note('boost-pickup', `${c.name} s ${b.s} speed ${Math.round(c.speed)}`);
-          if (c.isPlayer && onPlayerPickup) onPlayerPickup(b, c);
+          fx.note('boost-pickup', `${c.name} s ${b.s} ${content} speed ${Math.round(c.speed)}`);
+          if (onPickup) onPickup(b, c, content, slotIdx);
           break;
         }
       }
@@ -108,23 +82,22 @@ export class BoostBoxes {
   }
 
   // World-space draw (inside the camera transform, under the cars).
-  // Telegraphing (B-06): gold glow pulsing at 2 Hz + bob +-4 px, so the
-  // box is visible BEFORE it is reached; respawn fades in over 0.5 s.
+  // Telegraphing (B-06): glow in the CONTENT colour pulsing at 2 Hz +
+  // bob +-4 px, so the box's content is visible BEFORE it is reached.
   draw(ctx, sprites, time) {
-    const img = sprites.boostBox;
     for (const b of this.boxes) {
       if (!b.active) continue;
+      const img = sprites['skillBox_' + b.content] || sprites.boostBox;
+      const col = skillColor(b.content);
       const pulse = 0.6 + 0.4 * Math.sin(time * 4 * Math.PI); // 2 Hz
       const bob = Math.sin(time * 4 * Math.PI) * 4;
       const alpha = b.fadeT > 0 ? 1 - b.fadeT / 0.5 : 1;
       ctx.save();
       ctx.globalAlpha = alpha;
-      // soft shadow on the asphalt (the cube floats ~6 px up)
       ctx.fillStyle = 'rgba(20,21,26,0.25)';
       ctx.beginPath(); ctx.ellipse(b.x, b.y + 16, 20, 7, 0, 0, 7); ctx.fill();
-      // gold glow
       ctx.globalAlpha = alpha * (0.25 + 0.25 * pulse);
-      ctx.fillStyle = C.gold;
+      ctx.fillStyle = col;
       ctx.beginPath(); ctx.arc(b.x, b.y + bob, 30, 0, 7); ctx.fill();
       ctx.globalAlpha = alpha * (0.35 + 0.25 * pulse);
       ctx.beginPath(); ctx.arc(b.x, b.y + bob, 24, 0, 7); ctx.fill();
@@ -134,8 +107,11 @@ export class BoostBoxes {
     }
   }
 
-  // Minimap payload: gold square (active) / dim hollow square (respawn).
+  // Minimap payload: coloured square (active) / dim hollow square
+  // (respawn), colour = box content (§14 B-06).
   minimap() {
-    return this.boxes.map(b => ({ x: b.x, y: b.y, active: b.active }));
+    return this.boxes.map(b => ({ x: b.x, y: b.y, active: b.active, content: b.content, color: skillColor(b.content) }));
   }
 }
+// §16: the class may be called SkillBoxes — same behaviour, same rules.
+export { BoostBoxes as SkillBoxes };

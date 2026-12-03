@@ -112,11 +112,17 @@ export class FX {
   }
 
   spawnBoostBurst(x, y, n = 24) { // V2: gold burst when a box is taken
+    this.spawnSkillBurst(x, y, null, n);
+  }
+
+  // V3: coloured burst (rocket red / ice blue / shield green / generic).
+  // colour=null keeps the V2 gold/ember mix.
+  spawnSkillBurst(x, y, color, n = 24) {
     for (let k = 0; k < n; k++) {
       this.particles.push({
         x, y, vx: (Math.random() - 0.5) * 300, vy: (Math.random() - 0.5) * 300,
         r: 2 + Math.random() * 4, t: 0, dur: 0.5,
-        color: k % 2 ? C.gold : C.ember, spark: true,
+        color: color || (k % 2 ? C.gold : C.ember), spark: true,
       });
     }
   }

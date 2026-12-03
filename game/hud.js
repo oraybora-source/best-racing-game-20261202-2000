@@ -5,6 +5,93 @@
  * passes a plain view object.
  */
 import { C, FONT, LAYOUT, PANEL_ALPHA, HINT_ALPHA, fmtTime, kmh } from './consts.js';
+import { SKILL_DEFS, drawSkillGlyph } from './skills.js';
+
+// V3 §4: the two skill slots (bottom-left, above the hint bar).
+// v.skills = [{type, cooldown, active, popT, flashT}, x2] (player).
+export function drawSkillSlots(ctx, v) {
+  const S = LAYOUT.skillSlot;
+  const keys = ['Q', 'E'];
+  const slots = v.skills || [{ type: null }, { type: null }];
+  for (let i = 0; i < 2; i++) {
+    const s = slots[i] || { type: null };
+    const x = S.x + i * (S.w + S.gap), y = S.y;
+    const cx = x + S.w / 2, cy = y + S.h / 2;
+    const pop = s.popT > 0 ? 1 + 0.15 * (s.popT / 0.25) : 1;
+    ctx.save();
+    ctx.translate(cx, cy); ctx.scale(pop, pop); ctx.translate(-cx, -cy);
+    const ready = s.type && (s.cooldown || 0) <= 0 && (s.active || 0) <= 0;
+    const active = s.type && (s.active || 0) > 0;
+    const cooling = s.type && (s.cooldown || 0) > 0;
+    // Panel (ink opaque, like every HUD panel).
+    ctx.fillStyle = `rgba(20,21,26,${PANEL_ALPHA / 255})`;
+    ctx.beginPath(); ctx.roundRect(x, y, S.w, S.h, 10); ctx.fill();
+    if (!s.type) {
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = C.grey; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.roundRect(x, y, S.w, S.h, 10); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = C.grey; ctx.font = FONT(12); ctx.textAlign = 'center';
+      ctx.fillText('EMPTY', cx - 10, cy + 4);
+      ctx.textAlign = 'left';
+    } else {
+      const col = SKILL_DEFS[s.type].color;
+      // Flash (replace / denied use): red-white blink 2x in 0.4 s.
+      if (s.flashT > 0) {
+        ctx.strokeStyle = Math.floor(s.flashT / 0.1) % 2 ? C.kerbR : C.paper;
+        ctx.lineWidth = 3;
+      } else if (active) {
+        const a = 0.7 + 0.3 * Math.sin(v.time * 4 * Math.PI); // 2 Hz pulse
+        ctx.strokeStyle = `rgba(255,196,66,${a.toFixed(2)})`; ctx.lineWidth = 3;
+      } else if (ready) {
+        ctx.strokeStyle = C.gold; ctx.lineWidth = 2;
+      } else {
+        ctx.strokeStyle = C.grey; ctx.lineWidth = 2;
+      }
+      ctx.beginPath(); ctx.roundRect(x, y, S.w, S.h, 10); ctx.stroke();
+      drawSkillGlyph(ctx, s.type, x + 10, y + 12, 40, col, cooling ? 0.5 : 1);
+      // V3-ENG deviation (reported): the 22 px cooldown number sits in
+      // the middle of the slot (spec §4.1) and collides with the 14 px
+      // name at the same x-band — Lampiran A shows the cooldown slot
+      // with the number only. While cooling, the name is hidden (the
+      // icon + big number + "3.2s" status still identify the skill).
+      if (!cooling) {
+        ctx.fillStyle = C.paper; ctx.font = FONT(14); ctx.textAlign = 'left';
+        ctx.fillText(SKILL_DEFS[s.type].name, x + 58, y + 28);
+      }
+      if (active) {
+        ctx.fillStyle = C.gold; ctx.font = FONT(12);
+        ctx.fillText(`ACTIVE ${(s.active).toFixed(1)}s`, x + 58, y + 48);
+        // Duration bar, 5 px, in the skill's colour (§4.1/§9.2).
+        const frac = Math.max(0, Math.min(1, s.active / (s.type === 'shield' || s.type === 'big' ? 5 : 3.5)));
+        ctx.fillStyle = col;
+        ctx.fillRect(x + 8, y + S.h - 8, Math.round((S.w - 16) * frac), 5);
+      } else if (cooling) {
+        ctx.fillStyle = C.paper; ctx.font = FONT(12);
+        ctx.fillText(`${(s.cooldown).toFixed(1)}s`, x + 58, y + 48);
+        // Cooldown wipe from the TOP, height = remaining fraction (§4.1).
+        const frac = Math.max(0, Math.min(1, s.cooldown / 4));
+        ctx.fillStyle = 'rgba(10,10,14,0.65)';
+        ctx.fillRect(x, y, S.w, S.h * frac);
+        ctx.fillStyle = C.white; ctx.font = FONT(22); ctx.textAlign = 'center';
+        ctx.fillText(`${(s.cooldown).toFixed(1)}`, cx, cy + 8);
+        ctx.textAlign = 'left';
+      } else {
+        ctx.fillStyle = C.gold; ctx.font = FONT(12);
+        ctx.fillText('READY', x + 58, y + 48);
+      }
+    }
+    // Key badge, 22x22 top-right of the slot.
+    const bx = x + 136, by = y + 8;
+    ctx.fillStyle = ready || active ? C.gold : '#3E414A';
+    ctx.beginPath(); ctx.roundRect(bx, by, 22, 22, 5); ctx.fill();
+    ctx.fillStyle = ready || active ? C.ink : C.grey;
+    ctx.font = FONT(16); ctx.textAlign = 'center';
+    ctx.fillText(keys[i], bx + 11, by + 17);
+    ctx.textAlign = 'left';
+    ctx.restore();
+  }
+}
 
 export function panel(ctx, x, y, w, h, alpha = PANEL_ALPHA, stroke = C.gold) {
   ctx.fillStyle = `rgba(20,21,26,${alpha / 255})`;
@@ -72,11 +159,18 @@ export function drawHUD(ctx, sprites, v) {
   ctx.fillRect(1030, 662, 218, 20);
   ctx.fillStyle = frac > 0.9 ? C.kerbR : frac > 0.7 ? C.yellow : C.teal;
   ctx.fillRect(1030, 662, Math.round(218 * frac), 20);
+  // V3 §4: skill slots above the hint bar (bottom-left).
+  drawSkillSlots(ctx, v);
   // hint bar (bottom-left, alpha 170 — not a reading panel)
-  ctx.fillStyle = `rgba(20,21,26,${HINT_ALPHA / 255})`;
-  ctx.fillRect(L.hint.x, L.hint.y, L.hint.w, L.hint.h);
+  // V3 §5.2 (N1): 'belok' -> 'turn', 'rem' -> 'brake' + Q/E skills.
+  // Width is measured, not fixed: bar.w = textW + 24 (§5.2).
+  const hintText = 'W gas   S brake   A/D turn   SPACE drift   Q skill 1   E skill 2   P pause   R restart';
   ctx.fillStyle = C.paper; ctx.font = FONT(14);
-  ctx.fillText('W gas   S rem   A/D belok   SPACE drift   P pause   R restart', 28, 696);
+  const hintW = Math.ceil(ctx.measureText(hintText).width) + 24;
+  ctx.fillStyle = `rgba(20,21,26,${HINT_ALPHA / 255})`;
+  ctx.fillRect(L.hint.x, L.hint.y, hintW, L.hint.h);
+  ctx.fillStyle = C.paper;
+  ctx.fillText(hintText, 28, 696);
 }
 
 export function drawMinimap(ctx, v, x, y, w, h) {
@@ -106,16 +200,19 @@ export function drawMinimap(ctx, v, x, y, w, h) {
   // finish marker (paper square at the finish index)
   const [fxp, fyp] = mp(ctr[v.finishIndex]);
   ctx.fillStyle = C.paper; ctx.fillRect(fxp - 5, fyp - 3, 10, 6);
-  // V2 boost boxes: gold square (active) / dim hollow square (respawning)
+  // V3 skill boxes: square in the box's CONTENT colour (active) /
+  // dim hollow square (respawning). V2 behaviour was gold always.
   if (v.boxes) {
     for (const b of v.boxes) {
       const [bx, by] = mp({ x: b.x, y: b.y });
+      const col = b.color || C.gold;
       if (b.active) {
-        ctx.fillStyle = C.gold; ctx.fillRect(bx - 4, by - 4, 8, 8);
+        ctx.fillStyle = col; ctx.fillRect(bx - 4, by - 4, 8, 8);
         ctx.strokeStyle = C.ink; ctx.lineWidth = 1; ctx.strokeRect(bx - 4, by - 4, 8, 8);
       } else {
-        ctx.strokeStyle = 'rgba(255,196,66,0.45)'; ctx.lineWidth = 1;
+        ctx.strokeStyle = col; ctx.globalAlpha = 0.45; ctx.lineWidth = 1;
         ctx.strokeRect(bx - 4, by - 4, 8, 8);
+        ctx.globalAlpha = 1;
       }
     }
   }

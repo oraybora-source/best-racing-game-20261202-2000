@@ -13,12 +13,22 @@
  *   speed=N  lap=N  timescale=N  shot=1  fixedCam=1
  *   aiFactor=N  pace=N  idleUntil=N  shadow=1 (VEX holds r-150px:
  *   forces a photo finish, test only)
+ *   skill=rocket|boost|big|ice|shield|random (V3 §16: player starts
+ *   with that skill in slot 1, staging/QA only)
+ *   skillbox=rocket|boost|big|ice|shield (V3 §16: forces both boxes'
+ *   content, staging/QA only)  aiSkills=0 (V3 §12.5 fallback: AI
+ *   pick boxes up but never use skills)
  * State: window.__EMBER (see expose()).
  */
 import { W, H, C, FONT, LAYOUT, fmtTime, kmh } from './consts.js';
 import { Track } from './track.js';
 import { FX, PRIO } from './fx.js';
 import { BoostBoxes } from './boost.js';
+import {
+  SKILL_DEFS, SKILL_FLAGS, rollSkill, giveSkill, useSkill, ensureSkills,
+  tickCarSkills, updateSkills, checkBigContacts, aiThink,
+  drawSkillUnder, drawSkillOver,
+} from './skills.js';
 import {
   CAR_DEFS, AI_DEFS, mkCar, placeOnTrack, resetGrid, autopilotDrive,
   rankCars, updatePlayer, updateAI, collideCars, drawCar, boostMult,
@@ -45,6 +55,9 @@ const PARAMS = {
   pace: Q.has('pace') ? parseFloat(Q.get('pace')) : 1,
   idleUntil: Q.has('idleUntil') ? parseFloat(Q.get('idleUntil')) : 0,
   shadow: Q.get('shadow') === '1',
+  skill: Q.get('skill') || null, // V3 §16 staging hook
+  skillbox: Q.get('skillbox') || null, // V3 §16 staging hook
+  aiSkills: Q.get('aiSkills') !== '0', // V3 §12.5 fallback flag
 };
 // Laps per track (D-REV-05): Comet Ridge 5 laps, Ember Circuit 3 laps.
 // Lap count is a per-track constant (normal in racing games); nothing
@@ -85,6 +98,13 @@ const ASSET_LIST = [
   ['rook_straight', 'assets/rook_straight.png'],
   ['flagSheet', 'assets/flag_wave_sheet.png'],
   ['boostBox', 'assets/boost_box.png'], // V2: boost cube sprite (raster)
+  // V3 §2.3: one coloured skill-box sprite per content (88x88, same
+  // pipeline as boost_box.png; boost reuses boost_box.png byte-identical).
+  ['skillBox_rocket', 'assets/skillbox_rocket.png'],
+  ['skillBox_boost', 'assets/skillbox_boost.png'],
+  ['skillBox_big', 'assets/skillbox_big.png'],
+  ['skillBox_ice', 'assets/skillbox_ice.png'],
+  ['skillBox_shield', 'assets/skillbox_shield.png'],
   ['iconFlag', 'assets/hud_icon_flag.png'],
   ['iconSpeed', 'assets/hud_icon_speed.png'],
   ['iconPos', 'assets/hud_icon_pos.png'],
@@ -99,6 +119,7 @@ const state = {
   lap: 1, lapStart: 0, lapTimes: [], bestLap: null, totalLaps: TOTAL_LAPS[PARAMS.track],
   carKey: PARAMS.car, trackKey: PARAMS.track,
   track: null, player: null, ais: [], boostBoxes: null, // V2 boost cubes
+  skillsSys: { rockets: [], bolts: [], zones: [] }, // V3 live skill objects
   finishGlow: 0, zoom: 1, zoomTarget: 1,
   cam: { x: 870, y: 300 }, // camera centre (world)
   lastPos: 4, posBlink: 0,
@@ -113,11 +134,37 @@ let lastTs = 0, frames = 0, fpsT = 0, fps = 0;
 
 function allCars() { return [state.player, ...state.ais]; }
 
+// V3: the context every skill use needs (ranked cars, track, clock,
+// live projectile/zone arrays). Built fresh per call — cheap.
+function skillCtx() {
+  return {
+    cars: allCars(), ranked: rankCars(allCars()), track: state.track,
+    raceTime: state.raceTime, sys: state.skillsSys, player: state.player,
+  };
+}
+
+// V3 §10.3: AI and the autopilot use a BOOST item immediately at
+// pickup (v2 parity — the measured boost numbers stay valid). A human
+// player keeps the item and presses Q/E. Other skills are held by
+// everyone until used (AI via aiThink, human via Q/E).
+function onSkillPickup(box, car, content, slotIdx) {
+  if (content === 'boost' && (!car.isPlayer || window.__EMBER_TEST.autopilot)) {
+    useSkill(car, slotIdx, skillCtx(), fx);
+  } else if (car.isPlayer) {
+    const key = slotIdx === 0 ? 'Q' : 'E';
+    fx.showToast(`${SKILL_DEFS[content].name} READY — PRESS ${key}`, 1.5, 'boost');
+  }
+}
+
 function buildRace() {
   state.track = new Track(state.trackKey);
   state.totalLaps = TOTAL_LAPS[state.trackKey];
-  // V2: two boost cubes per lap, at the arc positions of LEMBAR_ANGKA §5.
-  state.boostBoxes = new BoostBoxes(state.track, state.trackKey);
+  // V3: skill boxes (same positions/respawn as V2 boost cubes).
+  // ?skillbox=<type> forces both boxes' content (staging/QA, §16).
+  const forceContent = PARAMS.skillbox && SKILL_DEFS[PARAMS.skillbox] ? PARAMS.skillbox : null;
+  state.boostBoxes = new BoostBoxes(state.track, state.trackKey, { forceContent });
+  state.skillsSys = { rockets: [], bolts: [], zones: [] }; // fresh race
+  SKILL_FLAGS.AI_USE_SKILLS = PARAMS.aiSkills; // §12.5 fallback flag
   const def = CAR_DEFS[state.carKey];
   state.player = mkCar({ ...def, color: state.carKey === 'falcon' ? C.ember : C.teal }, state.track, 0, 0);
   state.player.isPlayer = true;
@@ -128,6 +175,14 @@ function buildRace() {
     { ...d, top: def.top, accel: def.accel, brake: def.brake, turn: def.turn },
     state.track, 0, d.lat));
   resetGrid(state.track, state.player, state.ais);
+  // V3 §16 staging hook: ?skill=<type> gives the player that skill
+  // in slot 1 at race start (QA/screenshot staging only). AFTER
+  // resetGrid — the grid reset clears skill state (§3.1), so granting
+  // before it would be wiped (found by v3-verify round 1).
+  if (PARAMS.skill) {
+    const t = PARAMS.skill === 'random' ? rollSkill() : PARAMS.skill;
+    if (SKILL_DEFS[t]) giveSkill(state.player, t, 0, fx);
+  }
   // TEST ONLY (photo finish): the shadow car starts 150 px behind the
   // player on the grid so the gap-keeper never has to go backwards.
   if (window.__EMBER_TEST.shadow) {
@@ -249,9 +304,10 @@ function finishSequence(dt) {
   state.finishClock += dt;
   const T = window.__EMBER_TEST;
   // V2: AI still racing toward the line can take boost boxes here too.
-  if (state.boostBoxes) state.boostBoxes.update(dt, state.ais, fx, null);
+  if (state.boostBoxes) state.boostBoxes.update(dt, state.ais, fx, onSkillPickup, undefined, state.finishClock);
   for (const a of state.ais) {
     if (!a.finished) {
+      tickCarSkills(a, dt); // V3: skill timers keep running in the sequence
       updateAI(state.track, a, dt, state.player, { aiFactor: T.aiFactor });
       if (a.lapsDone >= state.totalLaps && !a.finished) {
         a.finished = true; a.finishTime = state.finishClock;
@@ -279,6 +335,7 @@ function finishSequence(dt) {
   // plays — the 60 px floor (not the racing 34) so parked finishers
   // cannot sit visually overlapped at the line.
   collideCars(allCars(), fx, 60);
+  updateSkills(state.skillsSys, dt, state.ais, state.track, fx, state.finishClock);
   // player: brake hard (600/s — stops in ~130 px from ~400 px/s, still
   // on the finish straight) and ease the heading onto the centreline
   // tangent, so the winner parks ON the road instead of coasting
@@ -336,6 +393,10 @@ addEventListener('keydown', e => {
   else if ((e.code === 'Escape' || e.code === 'KeyP') && state.mode === 'racing') { state.mode = 'paused'; fx.note('pause', null); }
   else if ((e.code === 'Escape' || e.code === 'KeyP') && state.mode === 'paused') resumeRace();
   else if (e.code === 'KeyR' && (state.mode === 'racing' || state.mode === 'paused' || state.mode === 'finished' || state.mode === 'finishing')) startCountdown();
+  // V3 §5.1: Q = skill slot 1, E = skill slot 2 (racing only).
+  else if ((e.code === 'KeyQ' || e.code === 'KeyE') && state.mode === 'racing') {
+    useSkill(state.player, e.code === 'KeyQ' ? 0 : 1, skillCtx(), fx);
+  }
   else if (state.mode === 'menu') {
     if (e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'KeyA' || e.code === 'KeyD') {
       state.carKey = state.carKey === 'falcon' ? 'comet' : 'falcon';
@@ -460,7 +521,9 @@ function drawWorld() {
     ctx.restore();
   }
   fx.drawWorld(ctx, SPRITES, T);
-  // V2 boost cubes (world space, under the cars)
+  // V3: ice zones sit above the asphalt, below the cars (§8.4).
+  drawSkillUnder(ctx, state.skillsSys, state.time);
+  // V2 boost cubes (world space, under the cars) — V3: skill boxes.
   if (state.boostBoxes) state.boostBoxes.draw(ctx, SPRITES, state.time);
   for (const c of state.ais) {
     // FIX-ROUND (butir 2): solid flame tongue under a boosting car.
@@ -469,6 +532,9 @@ function drawWorld() {
   }
   if (boostMult(state.player) > 1) fx.drawBoostFlame(ctx, state.player);
   drawCar(ctx, SPRITES, state.player);
+  // V3: rockets / bolts / shield bubbles / big rings / TARGET markers /
+  // FROZEN labels, drawn over the cars (§4.4, §6.2, §8.5, §9.2).
+  drawSkillOver(ctx, state.skillsSys, allCars(), rankCars(allCars()), T, state.time, fx);
   // player ring in the menu (gold, marks "YOU")
   if (state.mode === 'menu') {
     ctx.save();
@@ -537,6 +603,12 @@ function hudView() {
     centre: T.centre, playerIdx: p.idx, finishIndex: T.finishIndex,
     boxes: state.boostBoxes ? state.boostBoxes.minimap() : [], // V2 minimap dots
     cars: allCars().map(c => ({ x: c.x, y: c.y, color: c.color, isPlayer: c === p })),
+    // V3 §4: the player's two skill slots (type / cooldown / active).
+    skills: (p.skills || []).map(s => ({
+      type: s.type, cooldown: +Math.max(0, s.cooldownT).toFixed(1),
+      active: +Math.max(0, s.activeT).toFixed(1),
+      popT: +(s.popT || 0).toFixed(2), flashT: +(s.flashT || 0).toFixed(2),
+    })),
   };
 }
 
@@ -689,20 +761,28 @@ function frame(ts) {
       if (PARAMS.drift && !manual && state.raceTime < 2.5) { input.drifting = true; p.steer = 0.8; }
     }
     updatePlayer(state.track, p, dt, input, fx, { onCrossFinish });
+    // V3: skill timers (race dt — frozen on pause, like boostT).
+    for (const c of allCars()) tickCarSkills(c, dt);
     for (const a of state.ais) {
       updateAI(state.track, a, dt, p, { aiFactor: T.aiFactor, shadow: T.shadow && a === state.ais[0], shadowGap: 150 });
+      // V3 §12.3: AI decides on skills every 0.25 s.
+      a.aiThinkT += dt;
+      if (a.aiThinkT >= 0.25) { const thinkDt = a.aiThinkT; a.aiThinkT = 0; aiThink(a, { ...skillCtx(), thinkDt }, fx); }
       if (a.lapsDone >= state.totalLaps && !a.finished) {
         a.finished = true; a.finishTime = state.raceTime;
         fx.note('ai-finish', `${a.name} ${fmtTime(a.finishTime)}`);
       }
     }
-    // V2 boost: pickup check for every car (player + AI, same rules) +
-    // flame trails behind every boosting car + gold edge pulse for the
-    // player's boost. The pickup handler fires the BOOST! moment.
+    // V3: skill-box pickup for every car (player + AI, same rules).
+    // The pickup handler gives the item (§2) and fires the BOOST!
+    // moment only when the item is USED (§10.1) — for autopilot/AI
+    // boost that is at once (§10.3), for a human on Q/E.
     // QV-01: state.lap is passed so the first box stays reserved for
     // the player while they are in lap 1 (see boost.js).
     if (state.boostBoxes) {
-      state.boostBoxes.update(dt, allCars(), fx, () => fx.showBoost(state.raceTime), state.lap);
+      state.boostBoxes.update(dt, allCars(), fx, onSkillPickup, state.lap, state.raceTime);
+      // V3: rockets / ice bolts / zones advance on race dt.
+      updateSkills(state.skillsSys, dt, allCars(), state.track, fx, state.raceTime);
       for (const c of allCars()) {
         if (boostMult(c) > 1) {
           const bx = c.x - Math.cos(c.angle) * 26, by = c.y - Math.sin(c.angle) * 26;
@@ -719,6 +799,8 @@ function frame(ts) {
     // The 4 s window covers both Critic evidence points (2.38 s and
     // 3.22 s) with margin; after that normal racing contact resumes.
     collideCars(allCars(), fx, state.raceTime < 4 ? 80 : 34);
+    // V3 §7.3: a BIG car spins the cars it touches (or breaks shields).
+    checkBigContacts(allCars(), fx, state.raceTime);
     // OVERTAKE! from the live ranking (MOMENT_SPECS §1a) — Q-03 gate:
     // never in shot/place staging (cars start straddling the line, so
     // the first crossings shuffle the ranking and fire a fake
@@ -823,8 +905,33 @@ function expose() {
         s: b.s, x: Math.round(b.x), y: Math.round(b.y),
         active: b.active, respawnT: +b.respawnT.toFixed(1),
         reserved: !!b.reserved, // QV-01: first box reserved for player in lap 1
+        content: b.content, // V3: box content (loot table §2.2)
       })) : [],
     } : null,
+    // V3 §16: skill state for QA drivers.
+    skills: p ? {
+      slots: (p.skills || []).map(s => ({
+        type: s.type, cooldown: +Math.max(0, s.cooldownT).toFixed(2),
+        active: +Math.max(0, s.activeT).toFixed(2),
+        acquiredT: +(s.acquiredT || 0).toFixed(2),
+      })),
+      shieldT: +Math.max(0, p.shieldT || 0).toFixed(2),
+      frozenT: +Math.max(0, p.frozenT || 0).toFixed(2),
+      spinT: +Math.max(0, p.spinT || 0).toFixed(2),
+      bigT: +Math.max(0, p.bigT || 0).toFixed(2),
+      bigScale: +(p.bigScale || 1).toFixed(2),
+      aiUseSkills: SKILL_FLAGS.AI_USE_SKILLS,
+    } : null,
+    rockets: state.skillsSys.rockets.map(r => ({
+      x: Math.round(r.x), y: Math.round(r.y), life: +r.life.toFixed(2),
+      target: r.target ? r.target.name : null, owner: r.owner ? r.owner.name : null,
+    })),
+    iceZones: state.skillsSys.zones.map(z => ({
+      x: Math.round(z.x), y: Math.round(z.y), r: z.r, t: +z.t.toFixed(2),
+    })),
+    iceBolts: state.skillsSys.bolts.map(b => ({
+      x: Math.round(b.x), y: Math.round(b.y), life: +b.life.toFixed(2),
+    })),
     car: state.carKey, track: state.trackKey,
     lapTimes: state.lapTimes.map(t => +t.toFixed(2)),
     bestLap: state.bestLap ? +state.bestLap.toFixed(2) : null,
@@ -835,8 +942,15 @@ function expose() {
       x: Math.round(c.x), y: Math.round(c.y),
       finished: c.finished, finishTime: c.finishTime,
       dbgTarget: Math.round(c.dbgTarget ?? 0), dbgTurn: +(c.dbgTurn ?? 0).toFixed(2),
+      // V3: per-car skill status (QA).
+      skills: (c.skills || []).map(s => s.type),
+      shieldT: +Math.max(0, c.shieldT || 0).toFixed(2),
+      frozenT: +Math.max(0, c.frozenT || 0).toFixed(2),
+      spinT: +Math.max(0, c.spinT || 0).toFixed(2),
+      bigT: +Math.max(0, c.bigT || 0).toFixed(2),
     })) : [],
     resultsRows: state.resultsRows ?? null,
+    eventsFull: fx.log.slice(), // V3: full event log for QA counts (fx.log caps at 400)
     momentCy: fx.momentCy ?? null,
     totalLaps: state.totalLaps ?? null,
     events: fx.log.slice(-40),

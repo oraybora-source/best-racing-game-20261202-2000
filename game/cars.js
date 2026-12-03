@@ -31,8 +31,36 @@ export function mkCar(def, track, u, lateral) {
     idx: i, dist: 0, lap: 1, lapsDone: 0, cp: 0, prevR: 0, r: 0,
     finished: false, finishTime: null, braking: false, w: def.w, h: def.h,
     boostT: 0, boostEase: 0, // V2 boost: seconds left at x1.40 / ease-out
+    // V3 skill fields (§16): inventory + status timers (race seconds).
+    // skills.js owns the logic; cars.js only stores + ticks nothing here
+    // (tickCarSkills runs from game.js). Safe defaults if absent.
+    skills: [
+      { type: null, acquiredT: 0, cooldownT: 0, activeT: 0, popT: 0, flashT: 0 },
+      { type: null, acquiredT: 0, cooldownT: 0, activeT: 0, popT: 0, flashT: 0 },
+    ],
+    shieldT: 0, frozenT: 0, spinT: 0, spinImmuneT: 0,
+    bigT: 0, bigPopT: 0, bigScale: 1,
+    shieldSlot: -1, bigSlot: -1, boostSlot: -1,
+    aiLastRocketT: -99, aiLastIceT: -99, aiLastAnyT: -99,
+    aiThinkT: 0, aiLockT: 0, aiLockTarget: null,
   };
 }
+
+// V3: clear a car's skill state on a fresh grid (§3.1: inventory is
+// emptied when a new race is built — no skill carries over).
+export function resetSkillFields(car) {
+  car.skills = [
+    { type: null, acquiredT: 0, cooldownT: 0, activeT: 0, popT: 0, flashT: 0 },
+    { type: null, acquiredT: 0, cooldownT: 0, activeT: 0, popT: 0, flashT: 0 },
+  ];
+  car.shieldT = 0; car.frozenT = 0; car.spinT = 0; car.spinImmuneT = 0;
+  car.bigT = 0; car.bigPopT = 0; car.bigScale = 1;
+  car.shieldSlot = -1; car.bigSlot = -1; car.boostSlot = -1;
+  car.aiLastRocketT = -99; car.aiLastIceT = -99; car.aiLastAnyT = -99;
+  car.aiThinkT = 0; car.aiLockT = 0; car.aiLockTarget = null;
+}
+// V3 §11: spin rate 600 deg/s (2 turns in 1.2 s), clockwise from above.
+export const SPIN_RATE = 600 * Math.PI / 180;
 
 export function placeOnTrack(track, car, sAbs, lateral, speed = 0) {
   const i = track.idxAtS(sAbs);
@@ -63,6 +91,7 @@ export function resetGrid(track, player, ais) {
   for (const c of [player, ...ais]) {
     c.lap = 1; c.lapsDone = 0; c.cp = 0; c.finished = false; c.finishTime = null;
     c.speed = 0; c.slip = 0; c.roll = 0;
+    resetSkillFields(c); // V3 §3.1: fresh race, empty inventory
   }
   player.prevR = (player.u - track.finishS + track.lapLength) % track.lapLength;
 }
@@ -210,6 +239,16 @@ function integrate(track, car, dt, fx) {
 export function updatePlayer(track, p, dt, input, fx, ev) {
   const def = p.def;
   tickBoost(p, dt); // V2: advance the boost timer (3.0 s + 0.5 s ease-out)
+  // V3 §8/§11: frozen or spinning — no throttle/steer. Frozen decays
+  // to 0 in ~0.3 s (§8.3); spinning rotates 600 deg/s with no control.
+  // Boost timer keeps running (tickBoost above, §16).
+  const locked = (p.frozenT > 0 || p.spinT > 0);
+  if (locked) {
+    input = { throttle: false, brake: false, drifting: false };
+    p.steer = 0;
+    if (p.frozenT > 0) p.speed *= Math.max(0, 1 - dt * 10);
+    if (p.spinT > 0) p.angle += SPIN_RATE * dt;
+  }
   const near = track.nearestIdx(p.x, p.y, p.idx);
   p.idx = near.i; p.dist = near.dist;
   const offTrack = p.dist > track.trackWidth / 2;
@@ -266,7 +305,15 @@ export function updatePlayer(track, p, dt, input, fx, ev) {
 export function updateAI(track, car, dt, player, opts = {}) {
   const def = car.def;
   tickBoost(car, dt); // V2: AI boost ticks exactly like the player's
-  if (opts.shadow) {
+  // V3 §8/§11: frozen or spinning AI — no steering/throttle (same
+  // lock as the player). Frozen decays fast; spinning rotates.
+  const locked = (car.frozenT > 0 || car.spinT > 0);
+  if (locked) {
+    if (car.frozenT > 0) car.speed *= Math.max(0, 1 - dt * 10);
+    if (car.spinT > 0) car.angle += SPIN_RATE * dt;
+    car.steer = 0;
+  }
+  if (opts.shadow && !locked) {
     // TEST ONLY (photo finish): hold a fixed arc gap behind the player
     // on total progress (lap*LAP + r), so the two finish ~gap/speed
     // apart. Steers normally; only the target speed is gap-driven.
@@ -278,7 +325,7 @@ export function updateAI(track, car, dt, player, opts = {}) {
     const targetSpeed = Math.max(120, Math.min(def.top, player.speed + (actualGap - gap) * 0.6));
     if (car.speed < targetSpeed) car.speed += 300 * dt;
     else car.speed -= 500 * dt;
-  } else {
+  } else if (!locked) {
     car.steer = steerTo(track, car, 0.25, 2.2);
     const turnAhead = track.maxTurnAhead(car.idx, 12);
     // V2: AI target also uses the boosted top (AI may take boxes, same
@@ -305,8 +352,10 @@ export function updateAI(track, car, dt, player, opts = {}) {
   const t = track.tangentAt(car.idx);
   const wantX = track.centre[car.idx].x - t.y * car.lateral;
   const wantY = track.centre[car.idx].y + t.x * car.lateral;
-  car.x += (wantX - car.x) * Math.min(1, dt * 2.5);
-  car.y += (wantY - car.y) * Math.min(1, dt * 2.5);
+  if (car.spinT <= 0) { // V3: a spinning car stays where it spins
+    car.x += (wantX - car.x) * Math.min(1, dt * 2.5);
+    car.y += (wantY - car.y) * Math.min(1, dt * 2.5);
+  }
   const prevR = car.prevR ?? 0;
   car.r = (track.sOf(car.idx) - track.finishS + track.lapLength) % track.lapLength;
   // Two lap counts: `lap` ranks the car (every line crossing counts,
@@ -349,13 +398,19 @@ export function collideCars(cars, fx, minDist = 34) {
         const a = cars[i], b = cars[j];
         const dx = b.x - a.x, dy = b.y - a.y;
         const d = Math.hypot(dx, dy);
-        const min = minDist;
+        // V3 §7.3: a pair involving a BIG car uses the 52 px floor
+        // (≈34 x 1.5) instead of 34 — the big sprite is 96-108 px long.
+        const min = Math.max(minDist, (a.bigScale > 1 || b.bigScale > 1) ? 52 : minDist);
         if (d > 0.01 && d < min) {
           const nx = dx / d, ny = dy / d, push = (min - d) / 2;
           a.x -= nx * push; a.y -= ny * push;
           b.x += nx * push; b.y += ny * push;
           if (pass === 0) {
-            a.speed *= 0.95; b.speed *= 0.95;
+            // V3 §7.3: the BIG car loses NO speed on a big contact —
+            // the victim pays via the spin (checkBigContacts).
+            if (a.bigScale > 1 && b.bigScale <= 1) b.speed *= 0.95;
+            else if (b.bigScale > 1 && a.bigScale <= 1) a.speed *= 0.95;
+            else { a.speed *= 0.95; b.speed *= 0.95; }
             if (Math.random() < 0.3) fx.spawnDust((a.x + b.x) / 2, (a.y + b.y) / 2, C.dust, 2, 20);
           }
         }
@@ -372,7 +427,9 @@ export function drawCar(ctx, sprites, car) {
     ? (car.steer > 0.25 ? `${key}_right` : car.steer < -0.25 ? `${key}_left` : `${key}_straight`)
     : `${key}_straight`;
   const img = sprites[imgKey];
-  const w = car.w, h = car.h;
+  // V3 §7.2: a BIG car draws its sprite 1.5x (uniform scale).
+  const sc = car.bigScale || 1;
+  const w = car.w * sc, h = car.h * sc;
   ctx.save();
   ctx.translate(car.x + 4, car.y + 4); // shadow, SE offset
   ctx.rotate(car.angle + (car.slip || 0));

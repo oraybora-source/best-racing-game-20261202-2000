@@ -11,6 +11,7 @@ export const C = {
   ink: '#14151A', paper: '#F5F5F0', yellow: '#FFD640', green: '#2ECC71',
   white: '#F0F0EB', vex: '#A02028', ines: '#3460D6', rook: '#FFD640',
   grey: '#8A8A8A', dust: '#C9B8A3', grassDust: '#7AB87A', smoke: '#9A9A9A',
+  ice: '#8FD8FF', // V3 §2.5: the ONE new palette colour (ice blue)
 };
 
 export const FONT = (px, bold = true) =>
@@ -23,6 +24,9 @@ export const LAYOUT = {
   minimap: { x: 1014, y: 16, w: 250, h: 174 },
   speed: { x: 1014, y: 560, w: 250, h: 140 },
   hint: { x: 16, y: 678, w: 420, h: 26 },
+  // V3 §4.1: skill slots, bottom-left, 12 px above the hint bar.
+  // Panel geometry of the old HUD is untouched.
+  skillSlot: { x: 16, y: 602, w: 168, h: 64, gap: 12 },
   moment: { cx: 640, cy: 200, maxW: 700, maxH: 90 },
   toastY: 280,
   lights: { x: 536, y: 78, w: 208, h: 52, centres: [572, 640, 708], cy: 104, r: 22 },
