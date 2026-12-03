@@ -15,13 +15,39 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier, DossierError, type DossierCaps } from './vendor/makefun-game.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+
+// Fail fast before copying anything: the entry needs game/ (with its
+// index.html) and at least 3 screenshots beside this file. Report exactly
+// what is missing instead of dying later on a bare ENOENT from cpSync.
+const missing: string[] = [];
+if (!existsSync(join(here, 'game'))) {
+  missing.push('game/');
+} else if (!existsSync(join(here, 'game', 'index.html'))) {
+  missing.push('game/index.html');
+}
+if (!existsSync(join(here, 'screenshots'))) {
+  missing.push('screenshots/');
+} else {
+  const shots = readdirSync(join(here, 'screenshots')).filter((f) =>
+    /\.(png|jpe?g)$/i.test(f),
+  );
+  if (shots.length < 3) {
+    missing.push(`screenshots/ (needs at least 3 PNG/JPEG files, found ${shots.length})`);
+  }
+}
+if (missing.length > 0) {
+  console.error(
+    `main.ts: missing required input(s): ${missing.join(', ')} — expected beside main.ts`,
+  );
+  process.exit(1);
+}
 
 mkdirSync(out, { recursive: true });
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
