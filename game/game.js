@@ -1,24 +1,8 @@
-/* EMBERLINE GP — final game (Stage 8, racing-test-v1).
- * Vanilla JS + Canvas 2D, 0 dependencies, 0 network. ES module.
- * States: menu → countdown → racing (per-track laps) ⇄ paused →
- * resume → finishing → finished.
- * Laps per track (D-REV-05, Stage 8b): Ember 3, Comet 5 — see TOTAL_LAPS.
- * All visuals are raster assets from Stage 5 (assets/*.png, generated
- * in-session); code draws only HUD panels/bars/text, the minimap,
- * particles, skid marks and flags (NH-1).
- *
- * Test hooks (URL params, also live via window.__EMBER_TEST):
- *   scene=menu|race  place=start|straight|corner|finish|pinch|grass
- *   car=falcon|comet  track=ember|comet  autopilot=0|1  drift=0|1
- *   speed=N  lap=N  timescale=N  shot=1  fixedCam=1
- *   aiFactor=N  pace=N  idleUntil=N  shadow=1 (VEX holds r-150px:
- *   forces a photo finish, test only)
- *   skill=rocket|boost|big|ice|shield|random (V3 §16: player starts
- *   with that skill in slot 1, staging/QA only)
- *   skillbox=rocket|boost|big|ice|shield (V3 §16: forces both boxes'
- *   content, staging/QA only)  aiSkills=0 (V3 §12.5 fallback: AI
- *   pick boxes up but never use skills)
- * State: window.__EMBER (see expose()).
+/* EMBERLINE GP — final game. Vanilla JS + Canvas 2D, 0 deps, 0 network.
+ * States: menu → countdown → racing ⇄ paused → resume → finishing → finished.
+ * Test hooks (URL params / window.__EMBER_TEST): scene, place, car, track,
+ * autopilot, drift, speed, lap, timescale, shot, fixedCam, aiFactor, pace,
+ * idleUntil, shadow, skill, skillbox, aiSkills. State: window.__EMBER.
  */
 import { W, H, C, FONT, LAYOUT, fmtTime, kmh } from './consts.js';
 import { Track } from './track.js';
@@ -474,6 +458,38 @@ function gridCentre() {
   return { x: f.x - t.x * 90, y: f.y - t.y * 90 }; // midway between the two grid rows (-30 / -150)
 }
 
+// Fix-round (Kevin): the PIT LANE sign is baked into track_ember.png
+// with 3 EMPTY numbered bays and no pit to be seen. No pit mechanic
+// exists, so instead of regenerating the whole PNG this draws a real
+// pit building IN CODE under the sign (Ember only, world coords): a
+// concrete apron + 3 garage bays, each with a car, tyre stack and crew,
+// aligned under the sign's 1/2/3 boxes. Decorative only — cars still
+// cannot enter — but the pit now looks like a pit, not empty boxes.
+function drawPit(ctx) {
+  if (state.trackKey !== 'ember') return;
+  const cols = [C.teal, C.ember, C.paper];
+  ctx.save();
+  ctx.fillStyle = '#7A7E85'; ctx.fillRect(1072, 598, 246, 88);
+  ctx.strokeStyle = C.ink; ctx.lineWidth = 2; ctx.strokeRect(1072, 598, 246, 88);
+  ctx.fillStyle = C.ink; ctx.fillRect(1072, 598, 246, 12);
+  ctx.fillStyle = C.gold; ctx.fillRect(1072, 608, 246, 3);
+  for (let k = 0; k < 3; k++) {
+    const bx = 1078 + k * 81;
+    ctx.fillStyle = '#3A3F46'; ctx.fillRect(bx, 616, 75, 62);
+    ctx.strokeStyle = C.gold; ctx.lineWidth = 2; ctx.strokeRect(bx, 616, 75, 62);
+    ctx.fillStyle = cols[k];
+    ctx.beginPath(); ctx.roundRect(bx + 12, 632, 40, 20, 5); ctx.fill();
+    ctx.fillStyle = C.ink; ctx.fillRect(bx + 24, 636, 16, 12);
+    ctx.fillStyle = '#14151A';
+    for (const [tx, ty] of [[bx + 58, 626], [bx + 58, 638], [bx + 58, 650]]) {
+      ctx.beginPath(); ctx.arc(tx, ty, 6, 0, 7); ctx.fill();
+    }
+    ctx.fillStyle = C.paper; ctx.beginPath(); ctx.arc(bx + 8, 668, 3, 0, 7); ctx.fill();
+    ctx.fillStyle = C.gold; ctx.beginPath(); ctx.arc(bx + 16, 668, 3, 0, 7); ctx.fill();
+  }
+  ctx.restore();
+}
+
 // ---------- drawing ----------
 function drawWorld() {
   const T = state.track;
@@ -511,6 +527,7 @@ function drawWorld() {
     }
   }
   ctx.restore();
+  drawPit(ctx); // fix-round: real pit building under the PIT LANE sign
   // finish-line glow on FINAL LAP (1 s, gold) — V2: 160 wide (was 110)
   if (state.finishGlow > 0) {
     const f = T.finishPoint(), t = T.tangentAt(T.finishIndex);
@@ -542,18 +559,13 @@ function drawWorld() {
     ctx.beginPath(); ctx.ellipse(state.player.x, state.player.y, 38, 30, state.player.angle, 0, 7); ctx.stroke();
     ctx.restore();
   }
-  // FIX-ROUND (butir 1): player marker IN-RACE — thin gold ring (same
-  // gold/size as the menu ring, lineWidth 2) + a floating gold "YOU"
-  // arrow above the player car. Drawn unrotated in world space with a
-  // 2 Hz bob; the arrow tip sits ~30 px above the car centre, so it
-  // never covers the car or its "07" number (~11 px). Racing,
-  // finishing, countdown and finished (parked winner) all show it.
+  // Fix-round (Kevin): the gold RING is removed — the floating gold
+  // "YOU" arrow above the player car stays, and the player's shadow
+  // is now gold-tinted in cars.js, so the player still reads clearly.
   if (state.mode === 'racing' || state.mode === 'finishing' || state.mode === 'countdown' || state.mode === 'finished') {
     const p = state.player;
     const bob = Math.sin(state.time * 4 * Math.PI) * 3; // 2 Hz, ±3 px
     ctx.save();
-    ctx.strokeStyle = C.gold; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.ellipse(p.x, p.y, 38, 30, p.angle, 0, 7); ctx.stroke();
     const ay = p.y - 52 + bob; // arrow centre ~52 px above the car
     ctx.fillStyle = C.gold; ctx.strokeStyle = C.ink; ctx.lineWidth = 2; ctx.lineJoin = 'round';
     ctx.beginPath();
@@ -774,9 +786,8 @@ function frame(ts) {
       }
     }
     // V3: skill-box pickup for every car (player + AI, same rules).
-    // The pickup handler gives the item (§2) and fires the BOOST!
-    // moment only when the item is USED (§10.1) — for autopilot/AI
-    // boost that is at once (§10.3), for a human on Q/E.
+    // The pickup handler gives the item (§2); using it fires no
+    // toast/moment for boost (fix-round: skill banners removed).
     // QV-01: state.lap is passed so the first box stays reserved for
     // the player while they are in lap 1 (see boost.js).
     if (state.boostBoxes) {

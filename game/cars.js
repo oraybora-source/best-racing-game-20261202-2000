@@ -430,6 +430,17 @@ export function drawCar(ctx, sprites, car) {
   // V3 §7.2: a BIG car draws its sprite 1.5x (uniform scale).
   const sc = car.bigScale || 1;
   const w = car.w * sc, h = car.h * sc;
+  // Fix-round (Kevin): the PLAYER's shadow is gold-tinted and bigger
+  // (w/2+12, gold 0.40) than every other car's plain dark shadow, so
+  // the player still reads after the gold ring was removed.
+  if (car.isPlayer) {
+    ctx.save();
+    ctx.translate(car.x + 4, car.y + 4);
+    ctx.rotate(car.angle + (car.slip || 0));
+    ctx.fillStyle = 'rgba(255,196,66,0.40)';
+    ctx.beginPath(); ctx.ellipse(0, 0, w / 2 + 12, h / 2 + 10, 0, 0, 7); ctx.fill();
+    ctx.restore();
+  }
   ctx.save();
   ctx.translate(car.x + 4, car.y + 4); // shadow, SE offset
   ctx.rotate(car.angle + (car.slip || 0));

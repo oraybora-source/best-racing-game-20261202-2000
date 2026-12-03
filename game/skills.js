@@ -1,10 +1,7 @@
-/* EMBERLINE GP — skills V3 (SKILL_DESIGN_V3.md, mengikat).
- * One job: inventory (2 slot, Q/E), loot table, and the 5 skills —
- * rocket / big car / ice / shield / boost-as-held-item — plus AI use.
- * All timers are RACE-time seconds, advanced by tickCarSkills(dt)
- * (called from game.js with race dt, so they freeze on pause — same
- * pattern as tickBoost). No geometry/track numbers are touched here.
- * Numbers below are the spec §19 master table; do not retune silently.
+/* EMBERLINE GP — skills V3 (SKILL_DESIGN_V3.md, mengikat): inventory
+ * (2 slot, Q/E), loot table, 5 skills (rocket/big/ice/shield/boost),
+ * AI use. Timers are RACE-time seconds (tickCarSkills, freezes on pause).
+ * Numbers are the spec §19 master table; do not retune silently.
  */
 import { C } from './consts.js';
 import { BOOST_MULT, BOOST_DURATION, BOOST_EASE } from './cars.js';
@@ -244,7 +241,6 @@ export function useSkill(car, idx, ctx, fx) {
       life: ROCKET_LIFE, target: found.target, owner: car, immuneT: 0.5,
     });
     slot.cooldownT = SKILL_COOLDOWN; // 4.0 s from firing (§6.5)
-    if (car.isPlayer && fx) fx.showToast('ROCKET AWAY!', 1.5, 'boost');
     if (fx) fx.note('rocket-fire', `${car.name} -> ${found.target.name} gap ${Math.round(found.gap)}`);
     return 'ok';
   }
@@ -252,7 +248,6 @@ export function useSkill(car, idx, ctx, fx) {
     car.bigT = BIG_DURATION;
     car.bigSlot = idx;
     slot.activeT = BIG_DURATION;
-    if (car.isPlayer && fx) fx.showToast('BIG CAR!', 1.5, 'boost');
     if (fx) fx.note('big-activate', `${car.name} t ${raceTime.toFixed(1)}`);
     return 'ok';
   }
@@ -262,7 +257,6 @@ export function useSkill(car, idx, ctx, fx) {
       angle: car.angle, speed: ICE_SPEED, life: ICE_RANGE / ICE_SPEED, owner: car,
     });
     slot.cooldownT = SKILL_COOLDOWN; // 4.0 s from firing (§8.3)
-    if (car.isPlayer && fx) fx.showToast('ICE SHOT!', 1.5, 'boost');
     if (fx) fx.note('ice-fire', `${car.name} t ${raceTime.toFixed(1)}`);
     return 'ok';
   }
@@ -270,7 +264,6 @@ export function useSkill(car, idx, ctx, fx) {
     car.shieldT = SHIELD_DURATION;
     car.shieldSlot = idx;
     slot.activeT = SHIELD_DURATION;
-    if (car.isPlayer && fx) fx.showToast('SHIELD UP!', 1.5, 'boost');
     if (fx) fx.note('shield-up', `${car.name} t ${raceTime.toFixed(1)}`);
     return 'ok';
   }
@@ -279,7 +272,7 @@ export function useSkill(car, idx, ctx, fx) {
     car.boostEase = 0;
     car.boostSlot = idx;
     slot.activeT = BOOST_DURATION + BOOST_EASE; // 3.5 s active display
-    if (car.isPlayer && fx) fx.showBoost(raceTime); // BOOST! moment + toast, v2
+    if (car.isPlayer && fx) fx.showBoost(raceTime); // boost: shake only, fix-round
     if (fx) fx.note('boost-use', `${car.name} t ${raceTime.toFixed(1)}`);
     return 'ok';
   }
@@ -507,6 +500,27 @@ export function drawSkillUnder(ctx, sys, time) {
     ctx.globalAlpha = 0.9;
     ctx.strokeStyle = '#EAF6FF'; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(z.x, z.y, z.r, 0, 7); ctx.stroke();
+    // Shards + snowflakes INSIDE the circle (fix-round):
+    ctx.strokeStyle = 'rgba(234,246,255,0.85)'; ctx.lineWidth = 2;
+    ctx.fillStyle = 'rgba(234,246,255,0.9)';
+    for (let k = 0; k < 8; k++) {
+      const a = k * 0.9 + 0.4, rr = z.r * (0.28 + 0.36 * ((k * 37) % 10) / 10);
+      const sx = z.x + Math.cos(a) * rr, sy = z.y + Math.sin(a) * rr;
+      ctx.beginPath();
+      ctx.moveTo(sx + 6, sy); ctx.lineTo(sx, sy - 3); ctx.lineTo(sx - 6, sy); ctx.lineTo(sx, sy + 3);
+      ctx.closePath(); ctx.fill();
+    }
+    for (let k = 0; k < 3; k++) {
+      const a = k * 2.1 + 1.2, rr = z.r * (0.55 + 0.2 * k);
+      const sx = z.x + Math.cos(a) * rr, sy = z.y + Math.sin(a) * rr;
+      for (let s = 0; s < 3; s++) {
+        const b = s * Math.PI / 3 + k;
+        ctx.beginPath();
+        ctx.moveTo(sx - Math.cos(b) * 7, sy - Math.sin(b) * 7);
+        ctx.lineTo(sx + Math.cos(b) * 7, sy + Math.sin(b) * 7);
+        ctx.stroke();
+      }
+    }
     // 6 crystal branches on the rim (static)
     ctx.strokeStyle = 'rgba(234,246,255,0.8)'; ctx.lineWidth = 2;
     for (let k = 0; k < 6; k++) {
@@ -601,22 +615,45 @@ export function drawSkillOver(ctx, sys, cars, ranked, track, time, fx) {
       }
     }
   }
-  // Rockets (red dart + flame) and ice bolts (ice diamond).
+  // Rockets (fix-round: big body + fins + long flame trail).
   for (const r of sys.rockets) {
     ctx.save();
     ctx.translate(r.x, r.y); ctx.rotate(r.angle);
-    ctx.fillStyle = '#D63031';
-    ctx.beginPath(); ctx.moveTo(16, 0); ctx.lineTo(-10, -7); ctx.lineTo(-4, 0); ctx.lineTo(-10, 7); ctx.closePath(); ctx.fill();
+    const fl = 0.85 + 0.15 * Math.sin(time * 30 + r.x * 0.1);
+    const grad = ctx.createLinearGradient(-18, 0, -95 * fl, 0);
+    grad.addColorStop(0, 'rgba(255,196,66,0.95)');
+    grad.addColorStop(0.5, 'rgba(255,107,53,0.8)');
+    grad.addColorStop(1, 'rgba(255,107,53,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath(); ctx.moveTo(-18, -7); ctx.lineTo(-95 * fl, 0); ctx.lineTo(-18, 7); ctx.closePath(); ctx.fill();
     ctx.fillStyle = C.gold;
-    ctx.beginPath(); ctx.moveTo(-10, -4); ctx.lineTo(-22, 0); ctx.lineTo(-10, 4); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-18, -4); ctx.lineTo(-58, 0); ctx.lineTo(-18, 4); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#D63031';
+    ctx.beginPath(); ctx.moveTo(28, 0); ctx.lineTo(10, -9); ctx.lineTo(-16, -9); ctx.lineTo(-22, 0); ctx.lineTo(-16, 9); ctx.lineTo(10, 9); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-12, -8); ctx.lineTo(-26, -17); ctx.lineTo(-19, -6); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-12, 8); ctx.lineTo(-26, 17); ctx.lineTo(-19, 6); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#7A1F1F'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(28, 0); ctx.lineTo(10, -9); ctx.lineTo(-16, -9); ctx.lineTo(-22, 0); ctx.lineTo(-16, 9); ctx.lineTo(10, 9); ctx.closePath(); ctx.stroke();
+    ctx.fillStyle = C.gold; ctx.fillRect(2, -9, 6, 18);
+    ctx.fillStyle = '#EAF6FF'; ctx.beginPath(); ctx.arc(12, 0, 3, 0, 7); ctx.fill();
     ctx.restore();
   }
+  // Ice bolts (fix-round: crystal cluster, ~44 px).
   for (const b of sys.bolts) {
     ctx.save();
     ctx.translate(b.x, b.y); ctx.rotate(b.angle);
+    ctx.fillStyle = 'rgba(143,216,255,0.55)';
+    for (const [tx, s] of [[-26, 4], [-36, 3]]) {
+      ctx.beginPath(); ctx.moveTo(tx + s, 0); ctx.lineTo(tx, -s / 2); ctx.lineTo(tx - s, 0); ctx.lineTo(tx, s / 2); ctx.closePath(); ctx.fill();
+    }
     ctx.fillStyle = '#8FD8FF';
-    ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(0, -5); ctx.lineTo(-14, 0); ctx.lineTo(0, 5); ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = '#EAF6FF'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(20, 0); ctx.lineTo(0, -9); ctx.lineTo(-20, 0); ctx.lineTo(0, 9); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#EAF6FF';
+    ctx.beginPath(); ctx.moveTo(8, -11); ctx.lineTo(2, -4); ctx.lineTo(12, -4); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(8, 11); ctx.lineTo(2, 4); ctx.lineTo(12, 4); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#FFFFFF'; ctx.beginPath(); ctx.arc(4, 0, 3, 0, 7); ctx.fill();
+    ctx.strokeStyle = '#EAF6FF'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(20, 0); ctx.lineTo(0, -9); ctx.lineTo(-20, 0); ctx.lineTo(0, 9); ctx.closePath(); ctx.stroke();
     ctx.restore();
   }
 }

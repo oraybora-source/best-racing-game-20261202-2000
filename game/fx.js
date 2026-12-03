@@ -1,16 +1,10 @@
 /* EMBERLINE GP — effects: particles, skid, confetti, moments, toasts,
- * flags, speed lines (Stage 8, racing-test-v1).
- * One job: everything that is spawned by a gameplay event and fades with
- * time. Specs: VFX_LIBRARY.md (budgets + lifetimes) and MOMENT_SPECS.md
- * (moment zone, queue, toast geometry). All motion uses dt; pause freezes
- * everything (age does not advance while frozen).
+ * flags, speed lines. All motion uses dt; pause freezes everything.
  */
 import { C, FONT, LAYOUT } from './consts.js';
 
 // Moment priorities — FEEDBACK_MAPPING §5 (high beats low).
-// V2: BOOST 3 sits above OVERTAKE 2 and below LAP 4 (brief V2 §3.4) —
-// a boost never cuts a lap announcement; GO stays 3 (equal prio queues).
-export const PRIO = { OFFTRACK: 1, OVERTAKE: 2, GO: 3, BOOST: 3, LAP: 4, FINAL_LAP: 5, FINISH: 6, PHOTO: 6 };
+export const PRIO = { OFFTRACK: 1, OVERTAKE: 2, GO: 3, LAP: 4, FINAL_LAP: 5, FINISH: 6, PHOTO: 6 };
 
 export class FX {
   constructor() {
@@ -23,7 +17,7 @@ export class FX {
     this.lastOvertake = -99;
     this.lastOffTrack = -99;
     this.lastScrape = -99;
-    this.lastBoost = -99; // V2: BOOST! moment cooldown (2 s, like OVERTAKE)
+    this.lastBoost = -99; // boost reuse cooldown (2 s, like OVERTAKE)
     this.shake = 0; // camera shake timer (scrape only, max 0.25 s)
     this.momentCy = null; // screen y the active moment is drawn at (Q-06 test hook)
     this.log = [];         // event log for the test driver (window.__EMBER)
@@ -53,17 +47,15 @@ export class FX {
     return this.showMoment('OVERTAKE!', C.paper, 72, 1.2, PRIO.OVERTAKE);
   }
 
-  // V2: the BOOST! moment — 72 px gold, 1.5 s, prio 3, 2 s cooldown.
-  // Called only for the PLAYER's pickup (an AI boost shows flames +
-  // speed lines on its car, not a moment).
-  // FIX-ROUND (butir 2): 1.2 -> 1.5 s + a gentle 0.15 s camera shake
-  // on pickup (same strength as GO!, game.js:615) so the boost lands.
+  // Fix-round: the BOOST! moment + toast are REMOVED (skill banners
+  // deleted by Kevin's decision) — a boost now only shakes the camera
+  // 0.15 s; the HUD slot shows ACTIVE + the gold edge glows.
   showBoost(now) {
     if (now - this.lastBoost < 2) { this.note('boost-cooldown', null); return false; }
     this.lastBoost = now;
     this.shake = Math.max(this.shake, 0.15);
-    this.showToast('BOOST!  +40% TOP SPEED', 1.5, 'boost');
-    return this.showMoment('BOOST!', C.gold, 72, 1.5, PRIO.BOOST);
+    this.note('boost-used', null);
+    return true;
   }
 
   showOffTrack(now) {
@@ -318,11 +310,8 @@ export class FX {
       && avoid.y > cy - 45 && avoid.y < cy + 45) cy = 470;
     this.momentCy = cy;
     const a = m.t > m.dur - 0.3 ? Math.max(0, (m.dur - m.t) / 0.3) : 1;
-    // FIX-ROUND (butir 2): BOOST! pops in — scale 1.3 -> 1.0 over the
-    // first 0.15 s, then holds. Every other moment stays static.
-    const scale = (m.text === 'BOOST!' && m.t < 0.15) ? 1.3 - (0.3 / 0.15) * m.t : 1;
     ctx.save(); ctx.globalAlpha = a;
-    ctx.translate(LAYOUT.moment.cx, cy); ctx.scale(scale, scale);
+    ctx.translate(LAYOUT.moment.cx, cy);
     ctx.font = FONT(m.size); ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
     ctx.lineWidth = scrim ? 6 : 4; ctx.strokeStyle = C.ink;
     ctx.lineJoin = 'round';

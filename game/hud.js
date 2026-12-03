@@ -1,8 +1,5 @@
-/* EMBERLINE GP — HUD, menu, pause, results (Stage 8, racing-test-v1).
- * One job: everything drawn in screen space. Geometry is HUD_LAYOUT §1
- * and UI_KIT §2, verbatim; panels fully opaque (Q-04 fix, Stage 8b —
- * was alpha 235, D-09), hint bar 170. No gameplay logic — the caller
- * passes a plain view object.
+/* EMBERLINE GP — HUD, menu, pause, results. Geometry is HUD_LAYOUT §1
+ * and UI_KIT §2, verbatim; panels fully opaque. No gameplay logic.
  */
 import { C, FONT, LAYOUT, PANEL_ALPHA, HINT_ALPHA, fmtTime, kmh } from './consts.js';
 import { SKILL_DEFS, drawSkillGlyph } from './skills.js';
@@ -50,15 +47,6 @@ export function drawSkillSlots(ctx, v) {
       }
       ctx.beginPath(); ctx.roundRect(x, y, S.w, S.h, 10); ctx.stroke();
       drawSkillGlyph(ctx, s.type, x + 10, y + 12, 40, col, cooling ? 0.5 : 1);
-      // V3-ENG deviation (reported): the 22 px cooldown number sits in
-      // the middle of the slot (spec §4.1) and collides with the 14 px
-      // name at the same x-band — Lampiran A shows the cooldown slot
-      // with the number only. While cooling, the name is hidden (the
-      // icon + big number + "3.2s" status still identify the skill).
-      if (!cooling) {
-        ctx.fillStyle = C.paper; ctx.font = FONT(14); ctx.textAlign = 'left';
-        ctx.fillText(SKILL_DEFS[s.type].name, x + 58, y + 28);
-      }
       if (active) {
         ctx.fillStyle = C.gold; ctx.font = FONT(12);
         ctx.fillText(`ACTIVE ${(s.active).toFixed(1)}s`, x + 58, y + 48);
@@ -73,13 +61,14 @@ export function drawSkillSlots(ctx, v) {
         const frac = Math.max(0, Math.min(1, s.cooldown / 4));
         ctx.fillStyle = 'rgba(10,10,14,0.65)';
         ctx.fillRect(x, y, S.w, S.h * frac);
-        ctx.fillStyle = C.white; ctx.font = FONT(22); ctx.textAlign = 'center';
-        ctx.fillText(`${(s.cooldown).toFixed(1)}`, cx, cy + 8);
-        ctx.textAlign = 'left';
       } else {
         ctx.fillStyle = C.gold; ctx.font = FONT(12);
         ctx.fillText('READY', x + 58, y + 48);
       }
+      // Fix-round (S1): name ALWAYS drawn, AFTER the cooldown wipe,
+      // so the wipe never covers it. Cooldown reads from "3.8s" + wipe.
+      ctx.fillStyle = C.paper; ctx.font = FONT(14); ctx.textAlign = 'left';
+      ctx.fillText(SKILL_DEFS[s.type].name, x + 58, y + 28);
     }
     // Key badge, 22x22 top-right of the slot.
     const bx = x + 136, by = y + 8;
